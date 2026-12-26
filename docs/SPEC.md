@@ -37,7 +37,7 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | ENV | ATTACK (1 ms..5 s), RELEASE (1 ms..10 s), AGE FADE (how much older states drop in level: 0 % flat .. 100 % steep), GLIDE (0..2 s, per oscillator, and for the centre). |
 | LFO | Coefficient drift: RATE (0.01..5 Hz), DEPTH (0..±0.5 of a coefficient), TARGET (A, B, C, D, E, ALL), SHAPE (SINE, TRIANGLE, RANDOM). The attractor morphs slowly. |
 | FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
-| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTE**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of a step), TRS IN (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound). |
+| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound), 3D SPIN (the 3D view's rotation). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
 | ALGORITHM | Picks the algorithm (v1: STRANGE.JS; later: the book's cases and classics). The trail restarts. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
@@ -57,22 +57,24 @@ reader, and high-contrast for the 1-bit screen stream (a pixel is lit when it is
 
 ### HOME (the view)
 
-The middle of the screen (240 × ~184) draws the attractor's last DEPTH states as a connected line (or points, for maps
-that jump), newest brightest, fading with age, the newest state marked by a small dot. Views: **3D** (slowly
+The middle of the screen (240 × 160) draws the attractor's last 128 states as a connected line (as the patch's
+`lineto`), the DEPTH states still sounding in the theme colour and brighter, the older ones dimmer, fading with age,
+the newest state a small white square. Views: **3D** (slowly
 auto-rotating projection, like `jit.gl.handle @auto_rotate 1`), **XY**, **XZ**, **YZ** (flat projections, no
 rotation). The view auto-scales to the attractor's running extent. The view name in a corner. The view area redraws
 every frame it changes (at the SPI's pace, ~15–20 frames/s); the rows only when their values change.
 
-### EDIT
+### EDIT, EDIT 2
 
-The coefficients as large numbers (A..E for STRANGE.JS, −2.00..+2.00, two decimals), the equation written out
-(`X = SIN(A*Y) - Z*COS(B*X)` and so on), the Lyapunov exponent of the current attractor, a small live XY view.
+EDIT: A..D (STRANGE.JS, −2.000..+2.000, 0.01 a detent) with bars from the middle, the small view. EDIT 2 (EDIT
+again): E, the Lyapunov exponent L of the current coefficients (measured once they rest 0.3 s: "0.308 CHAOTIC",
+"NOT CHAOTIC", "NOT BOUNDED"), the equations written out.
 
 ### SCL, ENV, LFO, FX, GLO
 
-Each: its four values large with bars, a one-line explanation, and a small live view (the attractor keeps drawing).
-SCL shows the scale's notes on a 12-step keyboard strip; ENV the envelope shape and the age-fade curve; LFO the drift
-wave; GLO the incoming clock (BPM, or NO CLOCK).
+Each: its four values with names and bars (SOON beside what is not built yet), a two-line explanation in the footer,
+and a small live view (88 × 88, the current view) on the right: the attractor keeps drawing. (Later, if wanted: SCL's
+notes on a keyboard strip, ENV's curve, LFO's wave, GLO's incoming tempo.)
 
 ### SAVE
 
@@ -81,7 +83,8 @@ Presets are named by their algorithm and a number (e.g. STRANGE 07) in v1.
 
 ### SEARCH feedback
 
-A short overlay on the view: "SEARCHING…" then "FOUND L=0.12" or "NONE FOUND".
+"SEARCHING..." on the view and in the top bar, then "FOUND L=0.304" or "NONE FOUND" (after 400 candidates, one a
+frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 
 ## Sound
 
@@ -150,6 +153,44 @@ A short overlay on the view: "SEARCHING…" then "FOUND L=0.12" or "NONE FOUND".
 - SCREEN OUT (GLO, off by default, kept by SAVE): the 1-bit screen stream on channels 3–4 (`scrout.c`,
   `docs/SCREEN_STREAM.md`, as Blue Vocoder 1.4) for `fm1.screen~`. Never to a speaker.
 
+## MIDI CCs (in, and out with CC OUT)
+
+| CC | Setting | CC | Setting |
+| --- | --- | --- | --- |
+| 7 | LEVEL | 14 | RATE (free) |
+| 5 | GLIDE | 15 | RANGE |
+| 72 | RELEASE | 16 | DEPTH |
+| 73 | ATTACK | 17, 18, 19 | QUANTIZE, SCALE, ROOT |
+| 76, 77 | LFO RATE, DEPTH | 20 | AGE FADE |
+| 21, 22 | LFO TARGET, SHAPE | 23, 24, 25 | SIZE, SPREAD, DAMP |
+| 91 | REVERB | 26, 27, 28 | RATE MODE, RATE (sync), NOTE DIV |
+| 81 | ALGORITHM | 29, 30, 31 | VELOCITY, LENGTH, 3D SPIN |
+| 106 | TEMPO | 85, 86 | VIEW, OCTAVE |
+| 64 | HOLD (>= 64 on) | 80 | FREEZE (>= 64 frozen) |
+| 82 | MIDI NOTES | 83 | SEARCH (>= 64) |
+| 108..115 | coefficients A..H, 0..127 over −2..+2 | | |
+
+The instrument's settings (channels, clock source, output, TRS IN, MAX VOICES) have none. CCs in are not echoed.
+
+## Built: the skeleton (v0.1, 2026-12-25)
+
+What runs (host tests, the emulator): the whole control surface; STRANGE.JS at RATE (free or SYNC to the internal
+tempo or MIDI clock, INTERNAL / EXTERNAL / AUTO), the 3D / XY / XZ / YZ trail; the oscillator bank up to 64 states x
+3 sines with AGE FADE, GLIDE, SPREAD, the envelope; keys and MIDI notes (last-note priority, HOLD, OCT, CHANNEL, TRS
+IN), the note-off rules; SEARCH with the Lyapunov test (the firmware's and `tools/find_strange.py`'s agree on the
+test); the EDIT pages and L; SCL's scales; the LFO drift; 16 factory presets, 32 user slots, the SAVE screen, Program
+Change; the settings record; MIDI notes out (SEQ), CCs in and out, CLOCK OUT.
+SOON (said on screen): the reverb (FX: REVERB, SIZE, DAMP), USB audio (OUTPUT), SCREEN OUT, the screen reader and the
+synthaccess file (milestones 6–8), more algorithms (milestone 9).
+
+Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
+bank's inner loop is 10 instructions a sine a sample (`fm1_alnk0_irq`: load, multiply, shift, accumulate, two adds):
+192 sines are ~85 M instructions a second before the control, so MAX VOICES' top (192) is a guess until
+`audio_cpu_q8` on the unit says otherwise (milestone 2). Every float on the FPU (no soft-float calls in the
+disassembly). The emulator renders the default sound at ~270x real time (not a measure of the chip).
+Learned: a page's rows each get their own canvas strip (text crossing a strip's edge counts as cut); the age weights
+rotate at every step, so several slots of one pitch beat at the step rate (AGE FADE 0 and DEPTH 1 for a pure tone).
+
 ## Open questions
 
 - The real sine count on the unit (sets MAX VOICES and DEPTH's top) and whether 22 kHz for the bank buys enough more.
@@ -165,15 +206,13 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 
 ## Milestones
 
-1. **Skeleton:** every control wired with a visible effect (later features say SOON), all pages drawn, STRANGE.JS
-   iterating at RATE with the 3D / XY / XZ / YZ trail, a small bank (3 × 16) sounding with the gate, keys and MIDI
-   notes in, note-off rules, the settings and preset records with defaults; tests and emulator screenshots.
-2. **The full bank:** DEPTH, AGE FADE, GLIDE, amplitude smoothing; measure the sine cap in the emulator and then on the
-   unit (first install), load shedding.
-3. **Search and presets:** SEARCH with the Lyapunov test, the EDIT page live, factory presets, the SAVE screen, 32
-   user slots, Program Change.
-4. **Pitch:** scales and QUANTIZE, ENV, LFO coefficient drift.
-5. **Time and MIDI out:** RATE SYNC, the clock (INTERNAL / EXTERNAL / AUTO), MIDI notes out, CCs in and out.
+1. **Skeleton** (done, 2026-12-25; it came with most of 3–5, see "Built"): every control wired, all pages drawn,
+   STRANGE.JS with the trail, the bank sounding, notes in and out, the records; tests and emulator screenshots.
+2. **The full bank, measured** (next): the first install; `audio_cpu_q8` with DEPTH 16 / 32 / 64, MAX VOICES' top set
+   from it; load shedding above 80 % (the oldest slots first); if needed, the bank at 22 kHz or a cheaper inner loop.
+3. **Search and presets** (built in the skeleton; to try on the unit): SEARCH's time per candidate on the chip.
+4. **Pitch** (built: scales, QUANTIZE, ENV, the LFO drift; to tune by ear).
+5. **Time and MIDI out** (built: SYNC, the clock, notes out, CCs, CLOCK OUT; to try with a DAW).
 6. **Stereo:** SPREAD and the reverb, measured.
 7. **USB audio:** the sound out, then SCREEN OUT.
 8. **Accessibility:** the screen reader and the synthaccess file.

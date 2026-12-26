@@ -1,0 +1,765 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 R. Luke DuBois */
+/* The panel (docs/SPEC.md "Controls", "Screens"). The screen, top to bottom:
+ *   TOP     0..22    the algorithm, the preset (or a message for 2 s), the CPU
+ *   STATUS  22..38   OCT, HOLD, RUN / FREEZE, MIDI NOTES, CLOCK IN, the sines sounding
+ *   AREA    38..198  HOME: the view (the trail, two strips of 80); a page: its title and four rows, a small view;
+ *                    the SAVE screen: the user slots
+ *   FOOT    198..240 HOME: the four knobs; a page: what it does
+ * The controls: SELECT turns the pages; HOME, EDIT, SCL, ENV, LFO, FX, GLO jump to theirs (HOME on HOME: the next
+ * view; EDIT on EDIT: EDIT 2; GLO again: the next GLOBAL page); ARP: HOLD; PLAY: RUN / FREEZE; SEQ: MIDI NOTES; REC:
+ * SEARCH; OCT- / OCT+; ALGORITHM; PRESETS; KNOB 1..4 the page's four values; SAVE tapped: the SAVE screen (PRESETS
+ * picks the slot, SAVE stores, any other button cancels), SAVE held: every setting stored (data.c).
+ * Lazy drawing by rows: a row is drawn when its signature changes, every row when the page changes or app_redraw.
+ * The view and the trail: projected once a frame (FPU), drawn oldest first so the newest is on top. */
+#define PAL_CHAOS 10u            /* tools/gen_ui_palettes.py: CHAOS (black, cyan-green; appended: ids are stored) */
+#define TOP_H 22
+#define STAT_Y 22
+#define STAT_H 16
+#define AREA_Y 38
+#define AREA_H 160
+#define STRIP_H 80
+#define FOOT_Y 198
+#define FOOT_H 42
+#define ROW_Y 58                 /* the pages' four rows: from here, 35 px each, 146 px wide */
+#define ROW_H 35
+#define ROW_W 146
+#define MINI_X 150               /* the pages' small view: 88 x 88 */
+#define MINI_Y 84
+#define MINI 88
+#define TRAIL 128u               /* states drawn (the sounding ones, DEPTH, brighter) */
+#define MSG_MS 2000u
+#define SAVE_HOLD_MS 1000u
+#define LYAP_IDLE_MS 300u        /* the coefficients still this long: their L measured (EDIT 2) */
+#define PG_SAVE NPAGES           /* ui.page for the SAVE screen */
+#define DRAW_ALL 0xFFu
+
+static struct {
+    uint32_t last_buttons;
+    uint8_t page, drawn_page, back_page;
+    uint32_t sig[8];
+    char msg[40];
+    uint32_t msg_until;
+    uint32_t save_t0;
+    uint8_t save_down, save_long, save_slot;
+    float scale, mini_scale;     /* the view's fit, smoothed */
+    uint32_t coef_sig, coef_t;   /* the coefficients' last change (the Lyapunov estimate waits) */
+    int16_t px[TRAIL], py[TRAIL];
+    uint32_t npts;
+} ui;
+
+static void msg(const char *s)
+{
+    str_cpy(ui.msg, s, sizeof ui.msg);
+    ui.msg_until = fm1_ms + MSG_MS;
+}
+
+static int msg_on(void) { return ui.msg[0] && (int32_t)(ui.msg_until - fm1_ms) > 0; }
+
+static uint32_t hmix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
+
+static uint16_t mix565(uint16_t a, uint16_t b, uint32_t t)   /* a -> b by t / 256 */
+{
+    uint32_t r = ((a >> 11) * (256u - t) + (b >> 11) * t) >> 8, g = (((a >> 5) & 63u) * (256u - t) + ((b >> 5) & 63u) * t) >> 8,
+             bl = ((a & 31u) * (256u - t) + (b & 31u) * t) >> 8;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
+
+static uint32_t cpu_pct(void) { return audio_cpu_q8 * 100u / 256u; }
+
+static int edited(void)
+{
+    return prm[P_PRESET] != PRE_NONE && preset_differs(prm[P_PRESET]);
+}
+
+/* ---------------------------------------------------------------- the view --- */
+/* the trail projected into a w x h box (FPU): ui.px / ui.py, newest first; the fit follows the trail's extent */
+static FM1_FPU void project(uint32_t view, int32_t w, int32_t h, float *scale, uint32_t now_ms)
+{
+    uint32_t n = hist_n, from = hist_from, k, cnt = n - from;
+    float th = (float)(now_ms % 1000000u) * (float)prm[P_SPIN] * 0.00002f, ct = f_cos(th), st = f_sin(th),
+          cp = 0.921061f, sp = 0.389418f, ext = 0.05f, fit;   /* (tilt 0.4 rad: the 3D view from a little above) */
+    if (cnt > TRAIL)
+        cnt = TRAIL;
+    if (cnt > HN)
+        cnt = HN;
+    for (k = 0; k < cnt; k++) {                  /* the extent first */
+        const int16_t *q = hist[(n - 1u - k) % HN];
+        float x = (float)q[0] * (1.0f / HQ), y = (float)q[1] * (1.0f / HQ), z = (float)q[2] * (1.0f / HQ), a, b;
+        if (view == 0u) {
+            float zr = -x * st + z * ct;
+            a = x * ct + z * st;
+            b = y * cp - zr * sp;
+        } else {
+            a = view == 3u ? y : x;
+            b = view == 1u ? y : z;
+        }
+        a = a < 0.0f ? -a : a;
+        b = b < 0.0f ? -b : b;
+        ext = a > ext ? a : ext;
+        ext = b > ext ? b : ext;
+    }
+    fit = (float)((w < h ? w : h) / 2 - 3) / ext;
+    *scale = *scale > 0.0f ? *scale + (fit - *scale) * 0.15f : fit;   /* (smoothed: no jump at each new extreme) */
+    if (*scale > fit * 1.02f)
+        *scale = fit;                            /* (but never out of the box) */
+    for (k = 0; k < cnt; k++) {
+        const int16_t *q = hist[(n - 1u - k) % HN];
+        float x = (float)q[0] * (1.0f / HQ), y = (float)q[1] * (1.0f / HQ), z = (float)q[2] * (1.0f / HQ), a, b;
+        if (view == 0u) {
+            float zr = -x * st + z * ct;
+            a = x * ct + z * st;
+            b = y * cp - zr * sp;
+        } else {
+            a = view == 3u ? y : x;
+            b = view == 1u ? y : z;
+        }
+        ui.px[k] = (int16_t)((float)(w / 2) + a * *scale);
+        ui.py[k] = (int16_t)((float)(h / 2) - b * *scale);
+    }
+    ui.npts = cnt;
+}
+
+static void draw_trail(int32_t ox, int32_t oy)   /* into the canvas, offset; oldest first */
+{
+    uint32_t k, depth = snd.depth ? snd.depth : 1u;
+    for (k = ui.npts; k-- > 1u;) {
+        uint32_t t = k < depth ? 40u + 120u * k / depth : 170u + 70u * (k - depth) / (TRAIL - depth + 1u);
+        cv_line(ox + ui.px[k], oy + ui.py[k], ox + ui.px[k - 1u], oy + ui.py[k - 1u],
+                mix565(k < depth ? T_THEME : T_MID, T_BG, t > 240u ? 240u : t));
+    }
+    if (ui.npts)
+        cv_rect(ox + ui.px[0] - 1, oy + ui.py[0] - 1, 3, 3, T_ACCENT);
+}
+
+static void note_name(char *b, uint32_t n)        /* 60 -> "C4" */
+{
+    static const char *const NN[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    b = cat(b, NN[n % 12u]);
+    snum(b, (int32_t)(n / 12u) - 1);
+}
+
+static void draw_view(void)                      /* HOME: the trail in two strips, the view's name, the note */
+{
+    uint32_t s;
+    char b[16];
+    project(prm[P_VIEW], 240, AREA_H, &ui.scale, fm1_ms);
+    for (s = 0; s < 2u; s++) {
+        cv_begin(240, STRIP_H, T_BG);
+        draw_trail(0, -(int32_t)(s * STRIP_H));
+        if (!s) {
+            cv_text(4, 2, &AF_S, VIEW_N[prm[P_VIEW] & 3u], T_MID);
+            if (snd.note_now) {
+                note_name(b, snd.note_now);
+                cv_text_r(236, 2, &AF_S, b, T_TEXT, T_BG);
+            }
+        } else if (srch.active)
+            cv_text_in(0, STRIP_H - AF_S.h - 2, 240, &AF_S, "SEARCHING...", T_ACCENT, T_BG);
+        else if (!prm[P_RUN])
+            cv_text_in(0, STRIP_H - AF_S.h - 2, 240, &AF_S, "FREEZE", T_ACCENT, T_BG);
+        cv_blit(0, AREA_Y + s * STRIP_H);
+    }
+}
+
+static void draw_mini(void)                      /* a page's small view */
+{
+    project(prm[P_VIEW], MINI, MINI, &ui.mini_scale, fm1_ms);
+    cv_begin(MINI, MINI, T_BG);
+    cv_frame(0, 0, MINI, MINI, T_LINE);
+    draw_trail(0, 0);
+    cv_blit(MINI_X, MINI_Y);
+}
+
+static uint32_t sig_view(void)
+{
+    uint32_t h = hmix(2166136261u, hist_n);
+    h = hmix(h, hist_from);
+    h = hmix(h, prm[P_VIEW]);
+    h = hmix(h, snd.note_now);
+    h = hmix(h, (uint32_t)srch.active << 1 | prm[P_RUN]);
+    h = hmix(h, snd.depth);
+    if (prm[P_VIEW] == 0u && prm[P_SPIN])        /* turning: a new picture every frame */
+        h = hmix(h, fm1_ms);
+    return h;
+}
+
+/* ---------------------------------------------------------------- the rows --- */
+static uint32_t sig_top(void)
+{
+    uint32_t h = hmix(2166136261u, prm[P_ALGO]);
+    h = hmix(h, prm[P_PRESET]);
+    h = hmix(h, (uint32_t)edited());
+    h = hmix(h, cpu_pct());
+    h = hmix(h, msg_on() ? ui.msg_until : 0u);   /* (a new message: a new expiry) */
+    return h;
+}
+
+static void draw_top(void)
+{
+    char b[24], *p;
+    cv_begin(240, TOP_H, T_SURF);
+    cv_text_fit(4, 4, &AF_S, ALGO_N[prm[P_ALGO] <= ALGO_MAX ? prm[P_ALGO] : 0], T_THEME, T_SURF, 76);
+    if (msg_on())
+        cv_text_fit(84, 4, &AF_S, ui.msg, T_ACCENT, T_SURF, 108);
+    else {
+        p = preset_name(b, prm[P_PRESET]);
+        if (prm[P_PRESET] != PRE_NONE && edited())
+            cat(p, " EDITED");
+        cv_text_fit(84, 4, &AF_S, b, T_TEXT, T_SURF, 108);
+    }
+    p = cat(b, "CPU ");
+    cat(unum(p, cpu_pct()), "%");
+    cv_text_r(236, 4, &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID, T_SURF);
+    cv_blit(0, 0);
+}
+
+static uint32_t sig_status(void)
+{
+    uint32_t h = hmix(2166136261u, prm[P_OCT]);
+    h = hmix(h, (uint32_t)prm[P_HOLD] | (uint32_t)prm[P_RUN] << 1 | (uint32_t)prm[P_SEQ] << 2 |
+                (uint32_t)snd.following << 3);
+    h = hmix(h, snd.sines);
+    return h;
+}
+
+static int32_t chip(int32_t x, const char *s, int on)
+{
+    return cv_text(x, 1, &AF_S, s, on ? T_ACCENT : T_DIM) + 8;
+}
+
+static void draw_status(void)
+{
+    char b[16];
+    int32_t x = 4;
+    cv_begin(240, STAT_H, T_BG);
+    cat(snum(cat(b, "OCT "), (int32_t)prm[P_OCT] - 3), "");
+    x = chip(x, b, prm[P_OCT] != 3u);
+    x = chip(x, "HOLD", prm[P_HOLD]);
+    x = chip(x, prm[P_RUN] ? "RUN" : "FREEZE", !prm[P_RUN]);
+    x = chip(x, "NOTES", prm[P_SEQ]);
+    chip(x, "CLK", snd.following);
+    cat(unum(b, snd.sines), " SINES");
+    cv_text_r(236, 1, &AF_S, b, T_MID, T_BG);
+    cv_blit(0, STAT_Y);
+}
+
+static uint32_t knob_sig(uint32_t id)
+{
+    if (id == NONE)
+        return 0;
+    if (id >= K_COEF)
+        return (1u << 16) + (uint32_t)(uint16_t)coef_m[id - K_COEF];
+    return id << 8 | prm[id];
+}
+
+static const char *knob_label(uint32_t id, char *b)
+{
+    if (id >= K_COEF) {
+        b[0] = (char)('A' + id - K_COEF);
+        b[1] = 0;
+        return b;
+    }
+    return PRM[id].name;
+}
+
+static void knob_value(uint32_t id, char *b)
+{
+    if (id >= K_COEF)
+        coef_text(b, coef_m[id - K_COEF]);
+    else
+        prm_text(b, id);
+}
+
+static uint32_t sig_foot(void)
+{
+    uint32_t h = hmix(2166136261u, ui.page), k;
+    if (ui.page == PG_HOME)
+        for (k = 0; k < 4u; k++)
+            h = hmix(h, knob_sig(page_knob(PG_HOME, k)));
+    else if (ui.page == PG_SAVE)
+        h = hmix(h, ui.save_slot);
+    return h;
+}
+
+static const char *const HINT[NPAGES][2] = {
+    {"", ""},
+    {"THE COEFFICIENTS OF THE MAP", "REC: SEARCH FOR A NEW ONE"},
+    {"THE EQUATIONS AND THEIR CHAOS", "L > 0: CHAOTIC (BITS A STEP)"},
+    {"PITCHES ON A SCALE OR FREE", "ROOT KEY: THE HELD KEY"},
+    {"THE CLOUD'S GATE AND ITS AGE", "AGE FADE: OLDER STATES QUIETER"},
+    {"THE COEFFICIENTS DRIFT SLOWLY", "THE ATTRACTOR MORPHS"},
+    {"SPREAD: X LEFT, Y MIDDLE, Z RIGHT", "REVERB: SOON"},
+    {"WHAT SETS THE STEPS IN SYNC", "AUTO: MIDI CLOCK WHEN IT COMES"},
+    {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
+    {"SEQ: THE ATTRACTOR PLAYS MIDI", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
+    {"USB AUDIO, SCREEN OUT: SOON", "MAX VOICES: THE SINES AT MOST"},
+};
+
+static void draw_foot(void)
+{
+    uint32_t k;
+    char b[24], l[4];
+    cv_begin(240, FOOT_H, T_BG);
+    cv_rect(0, 0, 240, 1, T_LINE);
+    if (ui.page == PG_HOME)
+        for (k = 0; k < 4u; k++) {
+            uint32_t id = page_knob(PG_HOME, k);
+            int32_t x = (int32_t)k * 60;
+            knob_value(id, b);
+            cv_text_in(x, 6, 60, &AF_S, knob_label(id, l), T_MID, T_BG);
+            cv_text_fit(x + (60 - (text_w(&AF_S, b) < 56 ? text_w(&AF_S, b) : 56)) / 2, 22, &AF_S, b, T_TEXT, T_BG, 56);
+        }
+    else if (ui.page == PG_SAVE) {
+        cv_text_in(0, 6, 240, &AF_S, "PRESETS: THE SLOT    SAVE: STORE", T_MID, T_BG);
+        cv_text_in(0, 22, 240, &AF_S, "ANY OTHER BUTTON: CANCEL", T_MID, T_BG);
+    } else {
+        cv_text_in(0, 6, 240, &AF_S, HINT[ui.page][0], T_MID, T_BG);
+        cv_text_in(0, 22, 240, &AF_S, HINT[ui.page][1], T_MID, T_BG);
+    }
+    cv_blit(0, FOOT_Y);
+}
+
+/* a page: its title (and SOON), four rows (name, value, a bar), the small view */
+static uint32_t sig_page(void)
+{
+    uint32_t h = hmix(2166136261u, ui.page), k;
+    for (k = 0; k < 4u; k++)
+        h = hmix(h, knob_sig(page_knob(ui.page, k)));
+    if (ui.page == PG_EDIT2) {
+        h = hmix(h, (uint32_t)srch.lyap_m);
+        h = hmix(h, ui.coef_sig != srch.lyap_sig);
+    }
+    return h;
+}
+
+static void draw_row(uint32_t k, uint32_t id, int32_t w)   /* a row in its own strip: name, value, a bar */
+{
+    char b[24], l[4];
+    int32_t bw = w - 8, fill;
+    cv_begin((uint32_t)w, ROW_H, T_BG);
+    if (id != NONE) {
+        cv_text(4, 0, &AF_S, knob_label(id, l), T_MID);
+        if (id < K_COEF && prm_soon(id))
+            cv_text_r(w - 4, 0, &AF_S, "SOON", T_ACCENT, T_BG);
+        knob_value(id, b);
+        cv_text_fit(4, 12, &AF_M, b, T_TEXT, T_BG, w - 8);
+        cv_rect(4, 30, bw, 2, T_RAISE);
+        if (id >= K_COEF) {                      /* -2..+2 from the middle */
+            int32_t m = coef_m[id - K_COEF], half = bw / 2, f = m * half / 2000;
+            cv_rect(4 + half + (f < 0 ? f : 0), 30, f < 0 ? -f : f, 2, T_THEME);
+        } else {
+            uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
+            fill = span ? (int32_t)((uint32_t)(prm[id] - PRM[id].min) * (uint32_t)bw / span) : bw;
+            cv_rect(4, 30, fill, 2, T_THEME);
+        }
+    }
+    cv_blit(0, ROW_Y + k * ROW_H);
+}
+
+static void draw_title(const char *s)            /* a page's name, AREA_Y .. ROW_Y */
+{
+    cv_begin(240, ROW_Y - AREA_Y, T_BG);
+    cv_text(4, 2, &AF_M, s, T_THEME);
+    cv_blit(0, AREA_Y);
+}
+
+static void draw_page(void)                      /* the title, four rows, the small view (EDIT 2: L, the equations) */
+{
+    uint32_t k;
+    draw_title(PAGE_NAME[ui.page]);
+    if (ui.page == PG_EDIT2) {
+        char b[32];
+        draw_row(0, K_COEF + 4u, 240);
+        cv_begin(240, ROW_H, T_BG);
+        cv_text(4, 0, &AF_S, "LYAPUNOV L", T_MID);
+        if (ui.coef_sig != srch.lyap_sig)
+            cat(b, "...");
+        else if (srch.lyap_m == LY_NONE)
+            cat(b, "NOT BOUNDED");
+        else {
+            char *p = b;
+            if (srch.lyap_m < 0)
+                *p++ = '-';
+            cat(fix(p, (uint32_t)(srch.lyap_m < 0 ? -srch.lyap_m : srch.lyap_m), 1000u, 3u),
+                srch.lyap_m > 0 ? "  CHAOTIC" : "  NOT CHAOTIC");
+        }
+        cv_text_fit(4, 12, &AF_M, b, srch.lyap_m > 0 ? T_TEXT : T_MID, T_BG, 232);
+        cv_blit(0, ROW_Y + ROW_H);
+        cv_begin(240, 2u * ROW_H, T_BG);
+        for (k = 0; k < 3u; k++)
+            cv_text_fit(4, 6 + (int32_t)k * 18, &AF_M, STRANGE_EQ[k], T_TEXT, T_BG, 232);
+        cv_blit(0, ROW_Y + 2u * ROW_H);
+        return;
+    }
+    for (k = 0; k < 4u; k++)
+        draw_row(k, page_knob(ui.page, k), ROW_W);
+    lcd_fill(ROW_W, ROW_Y, 240u - ROW_W, FOOT_Y - ROW_Y, T_BG);   /* the small view's column */
+    draw_mini();
+}
+
+static uint32_t sig_save(void)
+{
+    uint32_t h = hmix(2166136261u, ui.save_slot), i;
+    for (i = 0; i < NUSER; i++)
+        h = hmix(h, users.used[i]);
+    return h;
+}
+
+static void draw_save(void)                      /* the user slots around the one picked, a strip each */
+{
+    int32_t i;
+    draw_title("SAVE THE SOUND TO");
+    for (i = -2; i <= 2; i++) {
+        int32_t u = (int32_t)ui.save_slot + i;
+        char b[32], *p;
+        cv_begin(240, 27, T_BG);
+        if (u >= 0 && u < (int32_t)NUSER) {
+            if (!i)
+                cv_rrect(2, 2, 236, 24, 4, T_SEL, T_BG);
+            p = preset_name(b, PRE_USER + (uint32_t)u);
+            cat(p, users.used[u] ? "   IN USE: REPLACED" : "   EMPTY");
+            cv_text_fit(10, 6, &AF_M, b, i ? T_TEXT : T_INK, i ? T_BG : T_SEL, 222);
+        }
+        cv_blit(0, (uint32_t)(ROW_Y + 2 + (i + 2) * 27));
+    }
+}
+
+static void ui_draw(void)                        /* every frame: what changed */
+{
+    uint32_t s, all = ui.drawn_page != ui.page;
+    if (app_redraw) {
+        app_redraw = 0;
+        all = 1;
+    }
+    if (all) {
+        ui.drawn_page = ui.page;
+        memset(ui.sig, 0, sizeof ui.sig);
+    }
+    if ((s = sig_top()) != ui.sig[0] || all) {
+        ui.sig[0] = s;
+        draw_top();
+    }
+    if ((s = sig_status()) != ui.sig[1] || all) {
+        ui.sig[1] = s;
+        draw_status();
+    }
+    if (ui.page == PG_HOME) {
+        if ((s = sig_view()) != ui.sig[2] || all) {
+            ui.sig[2] = s;
+            draw_view();
+        }
+    } else if (ui.page == PG_SAVE) {
+        if ((s = sig_save()) != ui.sig[2] || all) {
+            ui.sig[2] = s;
+            draw_save();
+        }
+    } else {
+        if ((s = sig_page()) != ui.sig[2] || all) {
+            ui.sig[2] = s;
+            draw_page();
+            ui.sig[4] = sig_view();
+        } else if (ui.page != PG_EDIT2 && (s = sig_view()) != ui.sig[4]) {
+            ui.sig[4] = s;
+            draw_mini();
+        }
+    }
+    if ((s = sig_foot()) != ui.sig[3] || all) {
+        ui.sig[3] = s;
+        draw_foot();
+    }
+}
+
+/* ---------------------------------------------------------------- controls --- */
+static void send_cc(uint32_t id)                 /* CC OUT: a setting as its CC */
+{
+    if (prm[P_CCOUT] && id < NPRM && PRM_CC[id])
+        cc_send(PRM_CC[id], prm_to_cc(id));
+}
+
+static void say_value(uint32_t id)               /* the top bar: "RATE 126/S" */
+{
+    char b[40], l[4], *p;
+    p = cat(b, knob_label(id, l));
+    *p++ = ' ';
+    knob_value(id, p);
+    if (id < K_COEF && prm_soon(id))
+        cat(b + str_len(b), " SOON");
+    msg(b);
+}
+
+static void prm_turn(uint32_t id, int32_t steps)
+{
+    if (id == NONE || !steps)
+        return;
+    if (id >= K_COEF) {                          /* a coefficient: 0.01 a detent */
+        int32_t v = coef_m[id - K_COEF] + steps * 10;
+        coef_m[id - K_COEF] = (int16_t)(v < -2000 ? -2000 : v > 2000 ? 2000 : v);
+        if (prm[P_CCOUT])
+            cc_send(CC_COEF0 + id - K_COEF, (uint32_t)(coef_m[id - K_COEF] + 2000) * 127u / 4000u);
+    } else {
+        int32_t v = (int32_t)prm[id] + steps;
+        if (id == P_SNAP) {
+            msg("MIDI NOTES: ALWAYS SEMITONES");
+            return;
+        }
+        prm[id] = (uint8_t)(v < PRM[id].min ? PRM[id].min : v > PRM[id].max ? PRM[id].max : v);
+        send_cc(id);
+    }
+    say_value(id);
+}
+
+static void set_flag(uint32_t id, uint32_t v, int cc)   /* HOLD, RUN, SEQ: and their CCs */
+{
+    prm[id] = (uint8_t)(v ? 1u : 0u);
+    if (cc && prm[P_CCOUT])
+        cc_send(id == P_HOLD ? CC_HOLD : id == P_RUN ? CC_FREEZE : CC_SEQ, id == P_RUN ? (v ? 0u : 127u) : v ? 127u : 0u);
+}
+
+static void search_start(void)
+{
+    srch.active = 1;
+    srch.tries = 0;
+    msg("SEARCHING");
+}
+
+static void search_frame(void)                   /* one candidate a frame */
+{
+    int16_t c[NCOEF];
+    uint32_t i;
+    char b[32];
+    if (!srch.active)
+        return;
+    if (attr_search_try(prm[P_ALGO], c)) {
+        for (i = 0; i < NCOEF; i++)
+            coef_m[i] = c[i];
+        prm[P_PRESET] = PRE_NONE;
+        snd.reset_req = 1;
+        srch.active = 0;
+        srch.result = 1;
+        ui.coef_sig = srch.lyap_sig = 0;         /* (measured: the candidate's L) */
+        for (i = 0; i < NCOEF; i++)
+            ui.coef_sig = hmix(ui.coef_sig, (uint32_t)(uint16_t)coef_m[i]);
+        srch.lyap_sig = ui.coef_sig;
+        fix(cat(b, "FOUND L="), (uint32_t)srch.lyap_m, 1000u, 3u);
+        msg(b);
+    } else if (++srch.tries >= SEARCH_TRIES) {
+        srch.active = 0;
+        srch.result = -1;
+        msg("NONE FOUND");
+    }
+}
+
+static void lyap_frame(void)                     /* EDIT 2's L: measured once the coefficients rest */
+{
+    uint32_t i, s = 0;
+    int16_t m[NCOEF];
+    int ok;
+    for (i = 0; i < NCOEF; i++) {
+        m[i] = coef_m[i];
+        s = hmix(s, (uint32_t)(uint16_t)m[i]);
+    }
+    if (s != ui.coef_sig) {
+        ui.coef_sig = s;
+        ui.coef_t = fm1_ms;
+    }
+    if (ui.page == PG_EDIT2 && s != srch.lyap_sig && fm1_ms - ui.coef_t >= LYAP_IDLE_MS && !srch.active) {
+        srch.lyap_m = attr_lyap_m(prm[P_ALGO], m, &ok);
+        srch.lyap_sig = s;
+    }
+}
+
+static void load_preset(uint32_t code)
+{
+    char b[24];
+    if (preset_apply(code)) {
+        cat(preset_name(b, code), " LOADED");
+        msg(b);
+    }
+}
+
+static void midi_up_frame(void)                  /* what the ISR passed up: CCs, Program Change, the transport */
+{
+    uint32_t pkt, i;
+    while (up_take(&pkt)) {
+        uint32_t st = pkt & 0xFFu, d1 = (pkt >> 8) & 0x7Fu, d2 = (pkt >> 16) & 0x7Fu;
+        if (st == 0xFAu || st == 0xFBu) {        /* Start / Continue: RUN, when a clock is followed */
+            if (prm[P_CLKSRC])
+                set_flag(P_RUN, 1, 0);
+        } else if (st == 0xFCu) {
+            if (prm[P_CLKSRC])
+                set_flag(P_RUN, 0, 0);
+        } else if (st == 0xC0u) {
+            load_preset(d1 < NFACT ? d1 : d1 < NFACT + NUSER ? PRE_USER + d1 - NFACT : 0xFFFFu);
+        } else if (st == 0xB0u) {
+            if (d1 == CC_HOLD)
+                set_flag(P_HOLD, d2 >= 64u, 0);
+            else if (d1 == CC_FREEZE)
+                set_flag(P_RUN, d2 < 64u, 0);
+            else if (d1 == CC_SEQ)
+                set_flag(P_SEQ, d2 >= 64u, 0);
+            else if (d1 == CC_SEARCH) {
+                if (d2 >= 64u)
+                    search_start();
+            } else if (d1 >= CC_COEF0 && d1 < CC_COEF0 + NCOEF)
+                coef_m[d1 - CC_COEF0] = (int16_t)((int32_t)d2 * 4000 / 127 - 2000);
+            else
+                for (i = 0; i < NPRM; i++)
+                    if (PRM_CC[i] == d1) {
+                        prm[i] = (uint8_t)prm_from_cc(i, d2);
+                        break;
+                    }
+        }
+    }
+}
+
+static void page_to(uint32_t p)
+{
+    ui.page = (uint8_t)p;
+}
+
+static void leds(void)
+{
+    uint32_t i, notes = fm1_in.notes, pg = ui.page;
+    fm1_led_key(panel.btn[B_ARP], prm[P_HOLD]);
+    fm1_led_key(panel.btn[B_PLAY], prm[P_RUN]);
+    fm1_led_key(panel.btn[B_SEQ], prm[P_SEQ]);
+    fm1_led_key(panel.btn[B_REC], srch.active && (fm1_ms / 150u) & 1u);
+    fm1_led_key(panel.btn[B_HOME], pg == PG_HOME);
+    fm1_led_key(panel.btn[B_EDIT], pg == PG_EDIT || pg == PG_EDIT2);
+    fm1_led_key(panel.btn[B_SCL], pg == PG_SCL);
+    fm1_led_key(panel.btn[B_ENV], pg == PG_ENV);
+    fm1_led_key(panel.btn[B_LFO], pg == PG_LFO);
+    fm1_led_key(panel.btn[B_FX], pg == PG_FX);
+    fm1_led_key(panel.btn[B_GLO], pg >= PG_CLOCK && pg <= PG_OUT);
+    fm1_led_key(panel.btn[B_SAVE], pg == PG_SAVE);
+    fm1_led_key(panel.btn[B_OCTDN], prm[P_OCT] < 3u);
+    fm1_led_key(panel.btn[B_OCTUP], prm[P_OCT] > 3u);
+    for (i = 0; i < 27u; i++)                    /* the keys held, and the note sounding (HOLD, MIDI) */
+        fm1_led_key(14u + i, (int)((notes >> i) & 1u) ||
+                    (snd.note_now && snd.note_now + 36u == KEY0 + i + 12u * prm[P_OCT]));
+}
+
+static void save_screen_button(uint32_t pressed) /* the SAVE screen: SAVE stores, anything else cancels */
+{
+    if (pressed & panel_mask(B_SAVE)) {
+        char b[24];
+        int r = preset_store(ui.save_slot);
+        cat(preset_name(b, PRE_USER + ui.save_slot), r ? " SAVE FAILED" : " SAVED");
+        msg(b);
+    } else
+        msg("CANCELLED");
+    page_to(ui.back_page);
+}
+
+static void ui_frame(void)
+{
+    uint32_t buttons = fm1_in.buttons, pressed = buttons & ~ui.last_buttons,
+             released = ~buttons & ui.last_buttons, k;
+    int32_t e;
+    ui.last_buttons = buttons;
+    midi_up_frame();
+    /* SAVE: a tap opens the SAVE screen; held 1 s stores every setting */
+    if (pressed & panel_mask(B_SAVE) && ui.page != PG_SAVE) {
+        ui.save_down = 1;
+        ui.save_long = 0;
+        ui.save_t0 = fm1_ms;
+        pressed &= ~panel_mask(B_SAVE);
+    }
+    if (ui.save_down && !ui.save_long && panel_held(B_SAVE) && fm1_ms - ui.save_t0 >= SAVE_HOLD_MS) {
+        ui.save_long = 1;
+        msg(data_save() ? "SAVE FAILED" : "SETTINGS SAVED");
+    }
+    if (ui.save_down && released & panel_mask(B_SAVE)) {
+        ui.save_down = 0;
+        if (!ui.save_long) {
+            ui.back_page = ui.page;
+            ui.save_slot = prm[P_PRESET] >= PRE_USER && prm[P_PRESET] < PRE_USER + NUSER ?
+                           (uint8_t)(prm[P_PRESET] - PRE_USER) : 0u;
+            page_to(PG_SAVE);
+        }
+    }
+    if (ui.page == PG_SAVE) {
+        if (pressed)
+            save_screen_button(pressed);
+        else if ((e = panel_enc(EN_PRESET)) != 0) {
+            int32_t u = (int32_t)ui.save_slot + e;
+            ui.save_slot = (uint8_t)(u < 0 ? 0 : u >= (int32_t)NUSER ? NUSER - 1u : (uint32_t)u);
+        }
+        for (k = EN_SELECT; k < NE; k++)         /* (the other encoders do nothing here) */
+            if (k != EN_PRESET)
+                (void)panel_enc(k);
+    } else {
+        if (pressed & panel_mask(B_HOME)) {
+            if (ui.page == PG_HOME) {
+                prm[P_VIEW] = (uint8_t)((prm[P_VIEW] + 1u) & 3u);
+                ui.scale = 0.0f;
+            } else
+                page_to(PG_HOME);
+        }
+        if (pressed & panel_mask(B_EDIT))
+            page_to(ui.page == PG_EDIT ? PG_EDIT2 : PG_EDIT);
+        if (pressed & panel_mask(B_SCL))
+            page_to(PG_SCL);
+        if (pressed & panel_mask(B_ENV))
+            page_to(PG_ENV);
+        if (pressed & panel_mask(B_LFO))
+            page_to(PG_LFO);
+        if (pressed & panel_mask(B_FX))
+            page_to(PG_FX);
+        if (pressed & panel_mask(B_GLO))
+            page_to(ui.page >= PG_CLOCK && ui.page < PG_OUT ? ui.page + 1u : PG_CLOCK);
+        if (pressed & panel_mask(B_ARP)) {
+            set_flag(P_HOLD, !prm[P_HOLD], 1);
+            msg(prm[P_HOLD] ? "HOLD ON" : "HOLD OFF");
+        }
+        if (pressed & panel_mask(B_PLAY)) {
+            set_flag(P_RUN, !prm[P_RUN], 1);
+            msg(prm[P_RUN] ? "RUN" : "FREEZE");
+        }
+        if (pressed & panel_mask(B_SEQ)) {
+            set_flag(P_SEQ, !prm[P_SEQ], 1);
+            msg(prm[P_SEQ] ? "MIDI NOTES ON" : "MIDI NOTES OFF");
+        }
+        if (pressed & panel_mask(B_REC))
+            search_start();
+        if (pressed & panel_mask(B_OCTDN) && prm[P_OCT] > 0u) {
+            prm[P_OCT]--;
+            say_value(P_OCT);
+            send_cc(P_OCT);
+        }
+        if (pressed & panel_mask(B_OCTUP) && prm[P_OCT] < 6u) {
+            prm[P_OCT]++;
+            say_value(P_OCT);
+            send_cc(P_OCT);
+        }
+        if ((e = panel_enc(EN_SELECT)) != 0)
+            page_to((uint32_t)(((int32_t)ui.page + e % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
+        if ((e = panel_enc(EN_ALGO)) != 0) {
+            int32_t a = (int32_t)prm[P_ALGO] + e;
+            prm[P_ALGO] = (uint8_t)(a < 0 ? 0 : a > (int32_t)ALGO_MAX ? ALGO_MAX : (uint32_t)a);
+            msg(ALGO_MAX ? ALGO_N[prm[P_ALGO]] : "MORE ALGORITHMS: SOON");
+        }
+        if ((e = panel_enc(EN_PRESET)) != 0) {
+            int32_t n = (int32_t)preset_count(), p = (int32_t)preset_pos(prm[P_PRESET]) + e;
+            if (prm[P_PRESET] == PRE_NONE)
+                p = e > 0 ? 0 : n - 1;
+            load_preset(preset_at((uint32_t)((p % n + n) % n)));
+        }
+        for (k = 0; k < 4u; k++)
+            if ((e = panel_enc(EN_K1 + k)) != 0)
+                prm_turn(page_knob(ui.page, k), e);
+    }
+    search_frame();
+    lyap_frame();
+    leds();
+    ui_draw();
+}
+
+static void ui_init(void)
+{
+    palette_set(PAL_CHAOS);
+    ui.page = PG_HOME;
+    ui.drawn_page = DRAW_ALL;
+    lcd_fill(0, 0, 240, 240, T_BG);
+    ui_draw();
+}

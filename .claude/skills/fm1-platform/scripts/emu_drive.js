@@ -10,15 +10,27 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const [url, out = 'build/emu_shots'] = process.argv.slice(2);
-const STEPS = [
-  ['shot', 'boot'],
-  ['knob', 'KNOB 1', 3],
-  ['knob', 'KNOB 4', -2],
-  ['shot', 'knobs'],
-  ['button', 'PLAY', 600],
-  ['key', 'z', 600],
-  ['wait', 300],
-  ['shot', 'after'],
+const STEPS = [                // Attractors (docs/SPEC.md): the view, every page, SEARCH, the SAVE screen
+  ['wait', 1500], ['shot', 'home_3d'],
+  ['key', 'z', 1500], ['shot', 'home_key_released'],
+  ['button', 'ARP', 200], ['key', 'q', 300], ['wait', 800], ['shot', 'home_hold'],
+  ['button', 'HOME', 200], ['wait', 600], ['shot', 'home_xy'],
+  ['button', 'HOME', 200], ['button', 'HOME', 200], ['button', 'HOME', 200],
+  ['button', 'EDIT', 200], ['shot', 'edit'],
+  ['knob', 'KNOB 1', 5], ['shot', 'edit_turned'],
+  ['button', 'EDIT', 200], ['wait', 800], ['shot', 'edit2'],
+  ['button', 'SCL', 200], ['shot', 'scl'],
+  ['button', 'ENV', 200], ['shot', 'env'],
+  ['button', 'LFO', 200], ['shot', 'lfo'],
+  ['button', 'FX', 200], ['shot', 'fx'],
+  ['button', 'GLO', 200], ['shot', 'clock'],
+  ['button', 'GLO', 200], ['shot', 'midi'],
+  ['button', 'GLO', 200], ['shot', 'notes'],
+  ['button', 'GLO', 200], ['shot', 'output'],
+  ['button', 'HOME', 200], ['button', 'REC', 200], ['wait', 1500], ['shot', 'searched'],
+  ['knob', 'PRESETS', 3], ['wait', 800], ['shot', 'preset_f04'],
+  ['button', 'SAVE', 150], ['shot', 'save'],
+  ['button', 'HOME', 200], ['button', 'ARP', 200], ['wait', 1500], ['shot', 'end'],
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

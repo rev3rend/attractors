@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 M-Vave-OP1 contributors
 // The browser emulator's WebAssembly without a browser: boot, the screen drawn, a key sounds and lights its LED, a
-// button lights its LED, MIDI IN sounds, the render keeps up with real time by a wide margin.
+// button lights its LED, MIDI IN sounds, the render keeps up with real time by a wide margin. Attractors: a release
+// has a tail (RELEASE ~40 ms, silent within ~120 ms); PLAY toggles RUN / FREEZE (its LED: running).
 //   node web/emu/emu_test.mjs build/emu/emu.wasm
 import { readFileSync } from "node:fs";
 
@@ -36,13 +37,20 @@ const p = render(100);
 ok(p > 0.05 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
 ok(leds()[14] === 1, "a key lights its LED");
 ex.web_keys(0);
-render(20);
+render(60);                                  // (the release's tail)
 ok(render(20) === 0 && leds()[14] === 0, "released: silent, LED dark");
 
-ex.web_buttons(1 << 10);                     // PLAY
+ok(leds()[ex.web_button_id(10)] === 1, "running: PLAY's LED lit");
+ex.web_buttons(1 << 10);                     // PLAY: FREEZE
 render(20);
-ok(leds()[ex.web_button_id(10)] === 1, "PLAY held lights its LED");
 ex.web_buttons(0);
+render(20);
+ok(leds()[ex.web_button_id(10)] === 0, "PLAY pressed: FREEZE, its LED dark");
+ex.web_buttons(1 << 10);                     // PLAY again: RUN
+render(20);
+ex.web_buttons(0);
+render(20);
+ok(leds()[ex.web_button_id(10)] === 1, "PLAY again: running, lit");
 
 const draws = ex.web_screen_draws();
 ex.web_enc(3, 2);                            // KNOB 1
@@ -52,8 +60,8 @@ ok(ex.web_screen_draws() > draws, "a knob turned redraws");
 ex.web_midi(0x90, 69, 100);
 ok(render(50) > 0.05, "MIDI note-on sounds");
 ex.web_midi(0x80, 69, 0);
-render(10);
-ok(render(20) === 0, "MIDI note-off: silent");
+render(60);
+ok(render(20) === 0, "MIDI note-off: silent after the release");
 
 const t0 = performance.now();
 ex.web_keys(1);

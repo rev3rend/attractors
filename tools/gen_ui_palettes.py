@@ -49,6 +49,9 @@ PALETTES = [
     ("NIGHT",  (0, 0, 0),       (0, 24, 10),     (150, 230, 170), (56, 220, 100),  (255, 255, 255)),
     # 1.0.2: black and white (the derived tokens are set, not blended: bw()); the old MONO is GREY (id 0)
     ("MONO",   (0, 0, 0),       (0, 0, 0),       (255, 255, 255), (255, 255, 255), (255, 255, 255)),
+    # Attractors: true black, a cyan-green trail and values, white for the newest state (the 1-bit screen stream
+    # lights everything a fifth of the way to white: the trail's sounding part, the text)
+    ("CHAOS",  (0, 0, 0),       (8, 26, 26),     (206, 246, 238), (44, 226, 192),  (255, 255, 255)),
 ]
 BW = "MONO"
 BW_GREY = (82, 82, 82)             # MONO's one mid grey (RGB565 10/20/10): DIM LINE RAISE LANE

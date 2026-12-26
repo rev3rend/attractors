@@ -1,0 +1,329 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 R. Luke DuBois */
+/* Every setting (docs/SPEC.md "Controls"): one byte each in prm[], its range, its default, the page and knob it sits
+ * on, its CC and how the screen shows it. The main loop writes prm[] (the knobs, a CC the ISR passed up, a loaded
+ * record); the audio ISR reads it (a byte is never torn) and maps it onto its units in float there (sound.c); the
+ * screen shows the same values in integers (the main loop computes no floats outside attr.c's FPU functions).
+ * The ids are stored (data.c, presets.c): append only. The sound's own settings come first (P_RATE .. P_RSYNC: what
+ * a preset keeps), the instrument's after them.
+ * The attractor's coefficients are not bytes: coef_m[] in thousandths (attr.c), on the EDIT pages as K_COEF + i. */
+enum {
+    P_RATE, P_RANGE, P_DEPTH, P_LEVEL,           /* HOME */
+    P_QUANT, P_SCALE, P_ROOT, P_SNAP,            /* SCL (MIDI SNAP: fixed on, shown so the page says it) */
+    P_ATK, P_REL, P_FADE, P_GLIDE,               /* ENV */
+    P_LRATE, P_LDEPTH, P_LTARGET, P_LSHAPE,      /* LFO: the coefficients' drift */
+    P_RVMIX, P_RVSIZE, P_SPREAD, P_RVDAMP,       /* FX */
+    P_RMODE, P_RSYNC,                            /* RATE: FREE or SYNC, and the division in SYNC */
+    P_ALGO,                                      /* ALGORITHM (attr.c AL_*) */
+    NSND,                                        /* (the end of what a preset keeps) */
+    P_CLKSRC = NSND, P_TEMPO, P_NDIV, P_CLKOUT,  /* GLO: CLOCK */
+    P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT,        /* GLO: MIDI */
+    P_VEL, P_NLEN, P_TRSIN, P_SPIN,              /* GLO: NOTE (and the 3D view's spin) */
+    P_OUTPUT, P_SCROUT, P_MAXV,                  /* GLO: OUTPUT */
+    P_VIEW, P_OCT, P_HOLD, P_RUN, P_SEQ,         /* on no page: HOME again, OCT-/+, ARP, PLAY, SEQ */
+    P_PRESET,                                    /* the preset the sound came from: factory f, user 64 + u, 255 none */
+    NPRM
+};
+enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_COEF01, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
+       F_NOTE };   /* how a value is shown */
+enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, NPAGES };
+
+static volatile uint8_t prm[NPRM];
+
+typedef struct {
+    const char *name;
+    uint8_t min, max, def, fmt;
+    const char *const *names;    /* F_ENUM: the value's names */
+} prm_t;
+
+#define DEPTH_MAX 64u            /* states remembered at most (sound.c: 3 sines each); MAX VOICES caps it lower */
+#define MAXV_MAX 192u            /* the sines at most: 3 x DEPTH_MAX (to be measured on the unit: docs/SPEC.md) */
+
+static const char *const ONOFF_N[2] = {"OFF", "ON"};
+static const char *const SCALE_N[10] = {"CHROMATIC", "MAJOR", "MINOR", "DORIAN", "PENTA MAJ", "PENTA MIN",
+                                        "WHOLE TONE", "HARM MINOR", "OCTAVES", "FIFTHS"};
+static const char *const ROOT_N[13] = {"KEY", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+static const char *const TARGET_N[6] = {"A", "B", "C", "D", "E", "ALL"};
+static const char *const LSHAPE_N[3] = {"SINE", "TRIANGLE", "RANDOM"};
+static const char *const RMODE_N[2] = {"FREE", "SYNC"};
+/* RATE in SYNC: a step every so many MIDI clock ticks (24 a quarter), longest first */
+static const char *const RSYNC_N[15] = {"4 BARS", "2 BARS", "1 BAR", "1/2", "1/4.", "1/4", "1/4T", "1/8.", "1/8",
+                                        "1/8T", "1/16.", "1/16", "1/16T", "1/32", "1/32T"};
+static const uint16_t RSYNC_TICKS[15] = {384, 192, 96, 48, 36, 24, 16, 18, 12, 8, 9, 6, 4, 3, 2};
+static const char *const CLKSRC_N[3] = {"INTERNAL", "EXTERNAL", "AUTO"};
+static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
+static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
+static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
+static const char *const ALGO_N[1] = {"STRANGE.JS"};
+#define ALGO_MAX 0u              /* the last algorithm offered (docs/SPEC.md milestone 9 adds the book's) */
+
+static const prm_t PRM[NPRM] = {
+    [P_RATE] = {"RATE", 0, 100, 80, F_RATE, 0},          /* 0.5 .. 500 steps/s; 80: ~126/s */
+    [P_RANGE] = {"RANGE", 1, 72, 60, F_SEMI, 0},         /* the patch's scale -2. 2. 40 100: 60 semitones */
+    [P_DEPTH] = {"DEPTH", 1, DEPTH_MAX, 16, F_INT, 0},
+    [P_LEVEL] = {"LEVEL", 0, 100, 70, F_PCT, 0},
+    [P_QUANT] = {"QUANTIZE", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_SCALE] = {"SCALE", 0, 9, 0, F_ENUM, SCALE_N},
+    [P_ROOT] = {"ROOT", 0, 12, 0, F_ENUM, ROOT_N},
+    [P_SNAP] = {"MIDI SNAP", 1, 1, 1, F_ENUM, ONOFF_N},
+    [P_ATK] = {"ATTACK", 0, 100, 20, F_MS, 0},
+    [P_REL] = {"RELEASE", 0, 100, 40, F_MS, 0},
+    [P_FADE] = {"AGE FADE", 0, 100, 50, F_PCT, 0},
+    [P_GLIDE] = {"GLIDE", 0, 100, 10, F_GLIDE, 0},
+    [P_LRATE] = {"RATE", 0, 100, 30, F_LRATE, 0},
+    [P_LDEPTH] = {"DEPTH", 0, 100, 0, F_COEF01, 0},
+    [P_LTARGET] = {"TARGET", 0, 5, 0, F_ENUM, TARGET_N},
+    [P_LSHAPE] = {"SHAPE", 0, 2, 0, F_ENUM, LSHAPE_N},
+    [P_RVMIX] = {"REVERB", 0, 100, 0, F_PCT, 0},
+    [P_RVSIZE] = {"SIZE", 0, 100, 50, F_PCT, 0},
+    [P_SPREAD] = {"SPREAD", 0, 100, 70, F_PCT, 0},
+    [P_RVDAMP] = {"DAMP", 0, 100, 50, F_PCT, 0},
+    [P_RMODE] = {"RATE MODE", 0, 1, 0, F_ENUM, RMODE_N},
+    [P_RSYNC] = {"RATE", 0, 14, 11, F_ENUM, RSYNC_N},     /* (1/16) */
+    [P_ALGO] = {"ALGORITHM", 0, ALGO_MAX, 0, F_ENUM, ALGO_N},
+    [P_CLKSRC] = {"SOURCE", 0, 2, 2, F_ENUM, CLKSRC_N},
+    [P_TEMPO] = {"TEMPO", 40, 240, 120, F_BPM, 0},
+    [P_NDIV] = {"NOTE DIV", 1, 64, 4, F_INT, 0},
+    [P_CLKOUT] = {"CLOCK OUT", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_MCHAN] = {"CHANNEL", 0, 16, 0, F_MCH, 0},
+    [P_OUTCH] = {"OUT CH", 0, 15, 0, F_CH, 0},
+    [P_OUTAXES] = {"OUT AXES", 0, 2, 0, F_ENUM, AXES_N},
+    [P_CCOUT] = {"CC OUT", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_VEL] = {"VELOCITY", 0, 127, 60, F_VEL, 0},          /* 0: from y (the makenote's 60 by default) */
+    [P_NLEN] = {"LENGTH", 10, 100, 50, F_PCT, 0},
+    [P_TRSIN] = {"TRS IN", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_SPIN] = {"3D SPIN", 0, 100, 30, F_PCT, 0},
+    [P_OUTPUT] = {"OUTPUT", 0, 2, 0, F_ENUM, OUTPUT_N},
+    [P_SCROUT] = {"SCREEN OUT", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_MAXV] = {"MAX VOICES", 3, MAXV_MAX, MAXV_MAX, F_INT, 0},
+    [P_VIEW] = {"VIEW", 0, 3, 0, F_ENUM, VIEW_N},
+    [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
+    [P_HOLD] = {"HOLD", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_RUN] = {"RUN", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_SEQ] = {"MIDI NOTES", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_PRESET] = {"PRESET", 0, 255, 0, F_INT, 0},
+};
+
+/* MIDI CC for each parameter (0: none), in and out (CC OUT), 0..127 onto the parameter's range. Common meanings
+ * where they exist (volume 7, portamento time 5, release 72, attack 73, LFO rate / depth 76 / 77, reverb 91), the
+ * rest in the undefined 14..31 and 85..90; tempo 106 and algorithm 81 as Blue Vocoder. The switches: HOLD on the
+ * sustain pedal (64), FREEZE 80, MIDI NOTES 82, SEARCH 83 (>= 64 searches). The coefficients A..H: 108..115 over
+ * -2..+2. The instrument's settings (channels, clock source, output) have none: a CC must not cut off its own MIDI */
+static const uint8_t PRM_CC[NPRM] = {
+    [P_RATE] = 14, [P_RANGE] = 15, [P_DEPTH] = 16, [P_LEVEL] = 7,
+    [P_QUANT] = 17, [P_SCALE] = 18, [P_ROOT] = 19,
+    [P_ATK] = 73, [P_REL] = 72, [P_FADE] = 20, [P_GLIDE] = 5,
+    [P_LRATE] = 76, [P_LDEPTH] = 77, [P_LTARGET] = 21, [P_LSHAPE] = 22,
+    [P_RVMIX] = 91, [P_RVSIZE] = 23, [P_SPREAD] = 24, [P_RVDAMP] = 25,
+    [P_RMODE] = 26, [P_RSYNC] = 27, [P_ALGO] = 81,
+    [P_TEMPO] = 106, [P_NDIV] = 28, [P_VEL] = 29, [P_NLEN] = 30, [P_SPIN] = 31,
+    [P_VIEW] = 85, [P_OCT] = 86,
+};
+#define CC_HOLD 64
+#define CC_FREEZE 80
+#define CC_SEQ 82
+#define CC_SEARCH 83
+#define CC_COEF0 108             /* A; + i for the i-th coefficient */
+#define NCOEF 8u                 /* coefficients an algorithm may have (STRANGE.JS: 5) */
+#define K_COEF 0x80u             /* a page's knob on coefficient i: K_COEF + i */
+#define NONE 0xFFu
+
+static uint32_t prm_from_cc(uint32_t id, uint32_t v)   /* 0..127 -> the parameter's range (rounded) */
+{
+    uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
+    return PRM[id].min + (v * span + 63u) / 127u;
+}
+
+static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rounded) */
+{
+    uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
+    return span ? ((uint32_t)(prm[id] - PRM[id].min) * 127u + span / 2u) / span : 0u;
+}
+
+static const char *const PAGE_NAME[NPAGES] = {"HOME", "EDIT", "EDIT 2", "SCALE", "ENVELOPE", "LFO DRIFT", "FX",
+                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT"};
+static const uint8_t PAGE_KNOB[NPAGES][4] = {
+    {P_RATE, P_RANGE, P_DEPTH, P_LEVEL},
+    {K_COEF + 0, K_COEF + 1, K_COEF + 2, K_COEF + 3},
+    {K_COEF + 4, NONE, NONE, NONE},
+    {P_QUANT, P_SCALE, P_ROOT, P_SNAP},
+    {P_ATK, P_REL, P_FADE, P_GLIDE},
+    {P_LRATE, P_LDEPTH, P_LTARGET, P_LSHAPE},
+    {P_RVMIX, P_RVSIZE, P_SPREAD, P_RVDAMP},
+    {P_CLKSRC, P_TEMPO, P_RMODE, P_NDIV},
+    {P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT},
+    {P_VEL, P_NLEN, P_TRSIN, P_CLKOUT},
+    {P_OUTPUT, P_SCROUT, P_MAXV, P_SPIN}};
+
+/* a page's knob k; HOME's KNOB 1 is the division in SYNC */
+static uint32_t page_knob(uint32_t p, uint32_t k)
+{
+    uint32_t id = PAGE_KNOB[p % NPAGES][k & 3u];
+    return id == P_RATE && prm[P_RMODE] ? P_RSYNC : id;
+}
+
+/* what is not built yet (docs/SPEC.md milestones): the screen says SOON next to it rather than pretend */
+static int prm_soon(uint32_t id)
+{
+    return id == P_RVMIX || id == P_RVSIZE || id == P_RVDAMP || id == P_OUTPUT || id == P_SCROUT;
+}
+
+static void prm_defaults(void)
+{
+    uint32_t i;
+    for (i = 0; i < NPRM; i++)
+        prm[i] = PRM[i].def;
+}
+
+static void prm_check(uint32_t from, uint32_t to)   /* every value within its range (a loaded record, a bug) */
+{
+    uint32_t i;
+    for (i = from; i < to && i < NPRM; i++)
+        if (prm[i] < PRM[i].min || prm[i] > PRM[i].max)
+            prm[i] = PRM[i].def;
+}
+
+/* ---- the values as the screen shows them (main loop, integers only) ---- */
+static const uint16_t EXP2_100[100] = {     /* 2^(k / 100) x 32768 (rounded) */
+    32768, 32996, 33225, 33457, 33689, 33924, 34160, 34397, 34636, 34877, 35120, 35364, 35610, 35858, 36107, 36358,
+    36611, 36866, 37122, 37381, 37641, 37902, 38166, 38431, 38699, 38968, 39239, 39512, 39787, 40063, 40342, 40623,
+    40905, 41190, 41476, 41765, 42055, 42348, 42642, 42939, 43238, 43538, 43841, 44146, 44453, 44762, 45074, 45387,
+    45703, 46021, 46341, 46663, 46988, 47315, 47644, 47975, 48309, 48645, 48983, 49324, 49667, 50012, 50360, 50711,
+    51063, 51419, 51776, 52136, 52499, 52864, 53232, 53602, 53975, 54350, 54728, 55109, 55492, 55878, 56267, 56658,
+    57052, 57449, 57849, 58251, 58656, 59064, 59475, 59889, 60305, 60725, 61147, 61573, 62001, 62432, 62866, 63304,
+    63744, 64187, 64634, 65083};
+
+static uint32_t exp2_q(uint32_t x100, uint32_t base)   /* base x 2^(x100 / 100) (integers) */
+{
+    uint32_t oct = x100 / 100u, v = base;
+    v = (uint32_t)(((uint64_t)v * EXP2_100[x100 % 100u]) >> 15);
+    while (oct--)
+        v <<= 1;
+    return v;
+}
+
+/* the exponential ranges, shown and used alike (sound.c computes the same curves in float):
+ * RATE 0.5 x 1000^(v/100) steps/s (log2 1000 = 9.966); ATTACK 1 ms x 5000^(v/100) (12.288); RELEASE 1 ms x
+ * 10000^(v/100) (13.288); LFO RATE 0.01 Hz x 500^(v/100) (8.966); GLIDE 2 s x (v/100)^2 */
+static uint32_t rate_mhz(uint32_t v) { return exp2_q(v * 9966u / 1000u, 500u); }      /* milli-steps a second */
+static uint32_t env_ms(uint32_t v, int rel) { return exp2_q(v * (rel ? 13288u : 12288u) / 1000u, 1000u) / 1000u; }
+static uint32_t lrate_mhz(uint32_t v) { return exp2_q(v * 8966u / 1000u, 10u); }
+static uint32_t glide_ms(uint32_t v) { return v * v / 5u; }
+
+/* ---- small text helpers ---- */
+static char *cat(char *b, const char *s)
+{
+    while (*s)
+        *b++ = *s++;
+    *b = 0;
+    return b;
+}
+
+static char *unum(char *b, uint32_t u)
+{
+    char t[12];
+    uint32_t n = 0;
+    do
+        t[n++] = (char)('0' + u % 10u);
+    while ((u /= 10u) && n < sizeof t);
+    while (n)
+        *b++ = t[--n];
+    *b = 0;
+    return b;
+}
+
+static char *snum(char *b, int32_t v)
+{
+    if (v < 0)
+        *b++ = '-';
+    return unum(b, v < 0 ? (uint32_t)-v : (uint32_t)v);
+}
+
+static char *fix(char *b, uint32_t v, uint32_t div, uint32_t dec)   /* v / div with dec decimals (1..3) */
+{
+    uint32_t p = dec == 1u ? 10u : dec == 2u ? 100u : 1000u, f = (uint32_t)(((uint64_t)v * p + div / 2u) / div);
+    b = unum(b, f / p);
+    *b++ = '.';
+    f %= p;
+    if (p >= 1000u && f < 100u)                  /* the leading zeros of the decimals: 0.045, 0.005 */
+        *b++ = '0';
+    if (p >= 100u && f < 10u)
+        *b++ = '0';
+    return unum(b, f);
+}
+
+static char *coef_text(char *b, int32_t m)       /* thousandths -> "+1.234" */
+{
+    *b++ = m < 0 ? '-' : '+';
+    return fix(b, (uint32_t)(m < 0 ? -m : m), 1000u, 3u);
+}
+
+static char *ms_text(char *b, uint32_t ms)       /* "12 ms", "1.25 s" */
+{
+    if (ms < 1000u)
+        return cat(unum(b, ms), " MS");
+    return cat(fix(b, ms, 1000u, ms < 10000u ? 2u : 1u), " S");
+}
+
+static void prm_text(char *b, uint32_t id)       /* the value as the screen shows it */
+{
+    uint32_t v = prm[id];
+    const prm_t *p = &PRM[id];
+    switch (p->fmt) {
+    case F_ENUM:
+        cat(b, p->names[v <= p->max ? v : 0]);
+        break;
+    case F_RATE: {
+        uint32_t m = rate_mhz(v);
+        cat(m < 10000u ? fix(b, m, 1000u, 2u) : m < 100000u ? fix(b, m, 1000u, 1u) : unum(b, (m + 500u) / 1000u), "/S");
+        break;
+    }
+    case F_SEMI:
+        cat(unum(b, v), " ST");
+        break;
+    case F_PCT:
+        cat(unum(b, v), "%");
+        break;
+    case F_MS:
+        ms_text(b, env_ms(v, id == P_REL));
+        break;
+    case F_GLIDE:
+        if (!v)
+            cat(b, "OFF");
+        else
+            ms_text(b, glide_ms(v));
+        break;
+    case F_LRATE: {
+        uint32_t m = lrate_mhz(v);
+        cat(m < 1000u ? fix(b, m, 1000u, 3u) : fix(b, m, 1000u, 2u), " HZ");
+        break;
+    }
+    case F_COEF01:
+        cat(b, "+-");
+        fix(b + 2, v * 5u, 1000u, 3u);           /* 0..100 -> 0..0.500 */
+        break;
+    case F_BPM:
+        cat(unum(b, v), " BPM");
+        break;
+    case F_MCH:
+        if (!v)
+            cat(b, "OMNI");
+        else
+            unum(b, v);
+        break;
+    case F_CH:
+        unum(b, v + 1u);
+        break;
+    case F_VEL:
+        if (!v)
+            cat(b, "FROM Y");
+        else
+            unum(b, v);
+        break;
+    case F_OCTN:
+        snum(b, (int32_t)v - 3);
+        break;
+    default:
+        unum(b, v);
+    }
+}
