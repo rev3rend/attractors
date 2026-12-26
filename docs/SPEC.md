@@ -105,8 +105,12 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 - **Level:** each sine's amplitude = LEVEL × the envelope × the age weight (AGE FADE) × 1/√(sines sounding), the sum
   soft-clipped. **Envelope:** one gate for the whole bank (ATTACK / RELEASE, asymptotic); no key and no HOLD: silent
   (the attractor still runs and draws).
-- **Stereo:** SPREAD pans the axes (x left, y centre, z right; w and 1D/2D spread across); then the reverb (FX), a
-  light Freeverb-like stereo reverb in the pool, measured against the bank before it is kept on by default.
+- **Stereo:** SPREAD pans the axes (x left, y centre, z right; w and 1D/2D spread across), equal power (an axis is
+  as loud at the side as in the middle; the middle a half each). Then the reverb (FX, `fx.c`), after the envelope and
+  before MASTER: the author's four-line FDN (Solinaesque, Blue Vocoder) behind two allpasses, lines of 45..75 ms
+  (42 KB of pool); SIZE 0..100 % is ~0.5 s .. ~10 s to -60 dB, DAMP darkens the tail, REVERB adds 0..0.35 of the wet
+  to the dry, smoothed (~30 ms, no click). Off by default (REVERB 0 %); after it is turned off it runs on until its
+  lines are silent (at most 24 s), then costs nothing. `app_audio_stop` cuts the tail.
 - **The algorithm (v1): STRANGE.JS**, from `strange.js`: X' = sin(A·y) − z·cos(B·x), Y' = z·sin(C·x) − cos(D·y),
   Z' = E·sin(x); coefficients A..E in −2..+2; starts at (0, 0, 0). Iterated in fixed point or with the FPU
   (`FM1_FPU`), at control rate, never in the per-sample loop.
@@ -182,7 +186,8 @@ tempo or MIDI clock, INTERNAL / EXTERNAL / AUTO), the 3D / XY / XZ / YZ trail; t
 IN), the note-off rules; SEARCH with the Lyapunov test (the firmware's and `tools/find_strange.py`'s agree on the
 test); the EDIT pages and L; SCL's scales; the LFO drift; 16 factory presets, 32 user slots, the SAVE screen, Program
 Change; the settings record; MIDI notes out (SEQ), CCs in and out, CLOCK OUT.
-SOON (said on screen): the reverb (FX: REVERB, SIZE, DAMP), USB audio (OUTPUT), SCREEN OUT, the screen reader and the
+Since: the MASTER pot, load shedding, the reverb and equal-power SPREAD (milestones 2, 6). SOON (said on screen):
+USB audio (OUTPUT), SCREEN OUT, the screen reader and the
 synthaccess file (milestones 6–8), more algorithms (milestone 9).
 
 Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
@@ -197,7 +202,7 @@ rotate at every step, so several slots of one pitch beat at the step rate (AGE F
 ## Open questions
 
 - Whether the reverb and USB audio leave DEPTH 64 room (shedding catches it; the bank at 22 kHz would buy more).
-- Whether the reverb fits next to a full bank, or becomes optional (OFF frees its CPU).
+- The reverb's CPU on the unit (REVERB on vs off at DEPTH 64): shedding takes the difference out of the bank.
 - Auto-ranging of the pitch map per algorithm (a running extent) versus fixed ranges from the book.
 - The CC numbers (chosen with the synthaccess map, avoiding the siblings' collisions only where it matters).
 - Preset names beyond "algorithm + number".
@@ -216,7 +221,7 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 3. **Search and presets** (built in the skeleton; to try on the unit): SEARCH's time per candidate on the chip.
 4. **Pitch** (built: scales, QUANTIZE, ENV, the LFO drift; to tune by ear).
 5. **Time and MIDI out** (built: SYNC, the clock, notes out, CCs, CLOCK OUT; to try with a DAW).
-6. **Stereo:** SPREAD and the reverb, measured.
+6. **Stereo:** SPREAD (equal power) and the reverb (built 2026-12-25; to measure on the unit).
 7. **USB audio:** the sound out, then SCREEN OUT.
 8. **Accessibility:** the screen reader and the synthaccess file.
 9. **More algorithms:** Sprott's maps (A–P), flows (Q–X), special cases (Y–^), classics, one at a time, each with

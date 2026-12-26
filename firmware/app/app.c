@@ -23,6 +23,7 @@
 
 #include "params.c"
 #include "attr.c"
+#include "fx.c"
 #include "sound.c"
 #include "presets.c"
 #include "data.c"

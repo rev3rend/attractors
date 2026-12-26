@@ -165,7 +165,7 @@ static uint32_t page_knob(uint32_t p, uint32_t k)
 /* what is not built yet (docs/SPEC.md milestones): the screen says SOON next to it rather than pretend */
 static int prm_soon(uint32_t id)
 {
-    return id == P_RVMIX || id == P_RVSIZE || id == P_RVDAMP || id == P_OUTPUT || id == P_SCROUT;
+    return id == P_OUTPUT || id == P_SCROUT;
 }
 
 static void prm_defaults(void)

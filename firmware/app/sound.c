@@ -12,7 +12,8 @@
  *   - the bank: DEPTH slots x one sine per axis, phase-continuous; a slot's pitch is a ratio (Q16) to the centre's,
  *     gliding (GLIDE), so a new key retunes the whole cloud at once; its level falls with its age (AGE FADE) and
  *     moves linearly across the block (oscbank~'s smoothing: no clicks when a slot is rewritten)
- *   - the envelope (ATTACK / RELEASE, asymptotic), SPREAD (x left, y centre, z right), MASTER, saturation to Q15.
+ *   - SPREAD (x left, y centre, z right), the envelope (ATTACK / RELEASE, asymptotic), the reverb (fx.c), MASTER,
+ *     saturation to Q15.
  * Floats only in the per-block control (FM1_FPU); the per-sample loop is integers: a 1024-point sine table. */
 #define KEY0 53u                 /* note key 0 is F3 */
 #define NSTACK 16u
@@ -475,12 +476,14 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
         int32_t d = (int32_t)(bk_ratio[i] - bk_ratio_now[i]);
         bk_ratio_now[i] = (uint32_t)((int32_t)bk_ratio_now[i] + (int32_t)((float)d * glide_k));
     }
-    /* SPREAD: x to the left, z to the right, y in the middle (Q15 gains: L, R per axis) */
+    /* SPREAD: x to the left, z to the right, y in the middle; equal power (the same loudness wherever an axis sits),
+     * a half each in the middle as before (Q15 gains: L, R per axis) */
     {
-        int32_t sp = (int32_t)prm[P_SPREAD] * 16383 / 100;
-        pan[0] = 16384 + sp; pan[1] = 16384 - sp;
-        pan[2] = 16384;      pan[3] = 16384;
-        pan[4] = 16384 - sp; pan[5] = 16384 + sp;
+        float th = 0.7853982f * (1.0f - 0.01f * (float)prm[P_SPREAD]);   /* x's angle: pi/4 middle .. 0 left */
+        int32_t gs = (int32_t)(23170.5f * f_cos(th)), go = (int32_t)(23170.5f * f_sin(th));   /* (x 1/sqrt2) */
+        pan[0] = gs;    pan[1] = go;
+        pan[2] = 16384; pan[3] = 16384;
+        pan[4] = go;    pan[5] = gs;
     }
 }
 
@@ -532,6 +535,7 @@ static void snd_block(int32_t *out, uint32_t n)
         snd.latched = 0;
         snd.env = 0.0f;
         notes_off();
+        fx_reset();                              /* (the reverb's tail too) */
     }
     if (snd.reset_req) {
         snd.reset_req = 0;
@@ -576,15 +580,18 @@ static void snd_block(int32_t *out, uint32_t n)
         }
         bk_amp[s] = a0 + d * (int32_t)n;
     }
-    for (i = 0; i < n; i++) {                    /* SPREAD, the envelope, saturation */
+    for (i = 0; i < n; i++) {                    /* SPREAD, the envelope */
         int32_t g = g0 + (((g1 - g0) * (int32_t)i) >> 5), l = 0, r = 0;   /* (CTL 32) */
         for (a = 0; a < snd.nax; a++) {
             l += (acc[a][i] * pan[2u * a]) >> 15;
             r += (acc[a][i] * pan[2u * a + 1u]) >> 15;
         }
-        l = (int32_t)(((int64_t)l * g * master) >> 23);   /* the envelope (Q15), then MASTER (/256) */
-        r = (int32_t)(((int64_t)r * g * master) >> 23);
-        out[2u * i] = l > 32767 ? 32767 : l < -32767 ? -32767 : l;
-        out[2u * i + 1u] = r > 32767 ? 32767 : r < -32767 ? -32767 : r;
+        out[2u * i] = (int32_t)(((int64_t)l * g) >> 15);   /* the envelope (Q15) */
+        out[2u * i + 1u] = (int32_t)(((int64_t)r * g) >> 15);
+    }
+    fx_block(out, n);                            /* the reverb (fx.c; nothing while it is off and silent) */
+    for (i = 0; i < 2u * n; i++) {               /* MASTER (/256), saturation */
+        int32_t v = (int32_t)(((int64_t)out[i] * master) >> 8);
+        out[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
     }
 }

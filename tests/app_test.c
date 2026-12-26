@@ -24,7 +24,7 @@ static void check(const char *what, int ok)
 
 /* ---------------------------------------------------------------- helpers --- */
 #define SECS 1u
-static int32_t buf[2u * FS * SECS];
+static int32_t buf[2u * (FS * SECS + CTL)];       /* (+ a block: renders go in whole blocks of CTL) */
 
 static uint32_t ink_rows(uint32_t y0, uint32_t y1)   /* rows in y0..y1 with anything but the background */
 {
@@ -47,6 +47,15 @@ static void press(uint32_t b)                    /* a tap */
 }
 
 static void render(uint32_t frames) { host_render(buf, frames); }
+
+static double rms(const int32_t *b, uint32_t frames)   /* both channels */
+{
+    double e = 0;
+    uint32_t i;
+    for (i = 0; i < 2u * frames; i++)
+        e += (double)b[i] * b[i];
+    return sqrt(e / (2.0 * frames));
+}
 
 static int32_t peak(const int32_t *b, uint32_t frames)
 {
@@ -449,9 +458,13 @@ static void sound(void)
                zr = goertzel(buf, frames, 1, f0), xl = goertzel(buf, frames, 0, fx), xr = goertzel(buf, frames, 1, fx);
         lo = goertzel(buf, frames, 0, f0 / 2.0);
         off = goertzel(buf, frames, 0, 130.0);
-        check("F3 held: z on the key (174.6 Hz), on the right (SPREAD 100)", zr > 4000.0 && zr > 50.0 * off && zl < zr * 0.05);
-        check("... x 10.1 semitones below (97.5 Hz), on the left", xl > 4000.0 && xr < xl * 0.05);
+        check("F3 held: z on the key (174.6 Hz), on the right (SPREAD 100)", zr > 2500.0 && zr > 50.0 * off && zl < zr * 0.05);
+        check("... x 10.1 semitones below (97.5 Hz), on the left", xl > 2500.0 && xr < xl * 0.05);
         check("... y an octave below (RANGE 48, y = -1), half in each", lo > 2000.0 && goertzel(buf, frames, 1, f0 / 2.0) > 2000.0);
+        {   /* equal power: y's L^2 + R^2 as x's L^2 (within 1 dB) */
+            double lr = goertzel(buf, frames, 1, f0 / 2.0), py = lo * lo + lr * lr, px = xl * xl + xr * xr;
+            check("SPREAD equal power: y (half in each) as loud as x (left)", py > px * 0.79 && py < px * 1.26);
+        }
     }
     {   /* MASTER: the pot scales the output, an audio taper (half way: a quarter), down to silence */
         double full = goertzel(buf, frames, 1, f0), half;
@@ -524,6 +537,81 @@ static void sound(void)
         prm[P_DEPTH] = 1;
         fm1_in.notes = 0;
         render(FS / 2u);
+    }
+    {   /* the reverb (fx.c): a tail after the release, decaying, wide from a mono dry; SIZE; REVERB 0 without a click;
+         * the tail ends in exact silence and stops costing; app_audio_stop cuts it */
+        uint32_t i, k, q = FS / 4u;
+        double t1, t2, t_small, cor = 0, el = 0, er = 0;
+        int32_t steady = 0, jump = 0, d;
+        prm[P_DEPTH] = 4;
+        prm[P_RATE] = 80;
+        prm[P_SPREAD] = 0;                       /* (the dry the same in both: any difference is the reverb) */
+        prm[P_RVMIX] = 60;
+        prm[P_RVSIZE] = 80;
+        prm[P_RVDAMP] = 30;
+        fm1_in.notes = 1u;
+        render(FS);
+        fm1_in.notes = 0;
+        render(q);                               /* (the release, RELEASE 1 ms) */
+        render(q);
+        t1 = rms(buf, q);
+        for (i = 0; i < q; i++) {
+            cor += (double)buf[2u * i] * buf[2u * i + 1u];
+            el += (double)buf[2u * i] * buf[2u * i];
+            er += (double)buf[2u * i + 1u] * buf[2u * i + 1u];
+        }
+        check("REVERB 60: a tail after the release (0.25 .. 0.5 s)", t1 > 200.0);
+        check("... wide: left and right differ (correlation < 0.7)", cor / sqrt(el * er + 1.0) < 0.7);
+        render(FS);
+        render(FS / 2u);
+        render(q);
+        t2 = rms(buf, q);
+        check("... decaying (2 s: quieter than 0.25 s)", t2 < t1 * 0.7 && t2 > 0.0);
+        for (i = 1; i < q; i++)
+            if ((d = abs(buf[2u * i] - buf[2u * i - 2u])) > steady)
+                steady = d;
+        prm[P_RVMIX] = 0;
+        for (k = 0; k < 8u; k++) {
+            render(CTL);
+            for (i = 0; i < CTL; i++)
+                if ((d = abs(buf[2u * i] - (i ? buf[2u * i - 2u] : 0))) > jump && i)
+                    jump = d;
+        }
+        render(FS / 5u);
+        check("REVERB to 0: the wet gone in 0.2 s, exactly, without a click", peak(buf + FS / 10u * 2u, FS / 10u) == 0 &&
+                                                                              jump <= steady + steady / 2 + 2);
+        for (k = 0; k < 26u; k++)
+            render(FS);
+        for (i = 0, d = 0; i < RV_TOTAL; i++)
+            d |= rv_buf[i] != 0.0f;
+        check("... runs on until its lines are silent, exactly, then stops", rv.tail == 0 && !d);
+        prm[P_RVSIZE] = 10;                      /* SIZE: a small room's tail against a large one's, 0.5 s on */
+        prm[P_RVMIX] = 60;
+        fm1_in.notes = 1u;
+        render(FS);
+        fm1_in.notes = 0;
+        render(FS / 2u);
+        render(q);
+        t_small = rms(buf, q);
+        for (k = 0; k < 4u; k++)
+            render(FS);
+        prm[P_RVSIZE] = 90;
+        fm1_in.notes = 1u;
+        render(FS);
+        fm1_in.notes = 0;
+        render(FS / 2u);
+        render(q);
+        check("SIZE 90's tail at 0.5 s louder than SIZE 10's (by 10 dB)", t_small > 0.0 && rms(buf, q) > 3.16 * t_small);
+        render(CTL);
+        d = peak(buf, CTL);
+        app_audio_stop();
+        render(CTL);
+        check("app_audio_stop: the tail cut at once", d > 100 && peak(buf, CTL) == 0);
+        prm[P_RVMIX] = 0;
+        prm[P_RVSIZE] = 50;
+        prm[P_RVDAMP] = 50;
+        prm[P_SPREAD] = 70;
+        prm[P_DEPTH] = 1;
     }
     fm1_in.notes = 1u;
     render(2048);
