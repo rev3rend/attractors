@@ -32,6 +32,8 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"1/8T", "eighth note triplets"}, {"1/16T", "sixteenth note triplets"}, {"1/32T", "thirty second note triplets"},
     {"...", "measuring"},          {"DT", "time step"},           {"HENON", "Henon"},
     {"DE", "de"},                  {"ROSSLER", "Rossler"},        {"THOMAS", "Thomas"},
+    {"SPROTT", "Sprott"},          {"1D", "1 D"},                 {"2D", "2 D"},
+    {"4D", "4 D"},                 {"ABS", "absolute values"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 #define SPK_D (SR_MAX * 4u)      /* a readout: four SAYs at most (sr_say_long: the first and three more) */
@@ -63,6 +65,28 @@ static void sp_lower(char *d, unsigned max, const char *s)   /* append in small 
 
 static int sp_digit(char c) { return c >= '0' && c <= '9'; }
 
+static const char *sp_char_name(char c)          /* a code's character that is no letter or digit (SPROTT) */
+{
+    static const char SYM[] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    static const char *const NAME[] = {"exclamation mark", "quote", "hash", "dollar", "percent", "ampersand",
+        "apostrophe", "open parenthesis", "close parenthesis", "star", "plus", "comma", "minus", "dot", "slash",
+        "colon", "semicolon", "less than", "equals", "greater than", "question mark", "at sign", "open bracket",
+        "backslash", "close bracket", "caret", "underscore", "backquote", "open brace", "bar", "close brace", "tilde"};
+    unsigned i;
+    for (i = 0; SYM[i]; i++)
+        if (SYM[i] == c)
+            return NAME[i];
+    return "";
+}
+
+static void spk_char(char *d, unsigned max, char c)   /* one character of a code: "W", "small b", "question mark" */
+{
+    char w[2] = {c, 0};
+    if (c >= 'a' && c <= 'z')
+        sp_word(d, max, "small");
+    sp_word(d, max, (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || sp_digit(c) ? w : sp_char_name(c));
+}
+
 static void spk_tok(char *d, unsigned max, const char *t0)   /* one token of screen text, spoken */
 {
     char t[32], w[40];
@@ -74,6 +98,14 @@ static void spk_tok(char *d, unsigned max, const char *t0)   /* one token of scr
     n = k;
     if (!n)
         return;
+    if (n == 1u && t[0] == '-') {                /* a value that is none ("-": a map's DT) */
+        sp_word(d, max, "none");
+        return;
+    }
+    if (n == 1u && !sp_digit(t[0]) && !(t[0] >= 'A' && t[0] <= 'Z')) {   /* SPROTT's characters: "? -1.4" */
+        spk_char(d, max, t[0]);
+        return;
+    }
     for (i = 0; i < NSPK; i++)
         if (str_eq(t, SPK_TOK[i][0])) {
             sp_word(d, max, SPK_TOK[i][1]);
@@ -180,10 +212,11 @@ static void spk(char *d, unsigned max, const char *s)   /* screen text, spoken: 
     }
 }
 
-static void spk_label(char *d, unsigned max, uint32_t id)   /* a knob's name: "release", "coefficient A" */
+static void spk_label(char *d, unsigned max, uint32_t id)   /* a knob's name: "release", "coefficient A" (SPROTT's:
+                                                             * "type", "at", "value", "time step") */
 {
     char l[4];
-    if (id >= K_COEF)
+    if (id >= K_COEF && prm[P_ALGO] != AL_SPROTT)
         sp_word(d, max, "coefficient");
     spk(d, max, knob_label(id, l));
 }
@@ -270,7 +303,20 @@ static void spk_page(char *d, unsigned max)      /* "envelope page. attack 25 mi
         sp_cat(d, max, ", ");
         spk_lyap(d, max);
         sp_cat(d, max, ". ");
-        sp_cat(d, max, SPK_EQ[prm[P_ALGO] < NALGO ? prm[P_ALGO] : 0]);
+        if (prm[P_ALGO] == AL_SPROTT) {          /* the type, then the code character by character */
+            char b[40];
+            uint32_t i;
+            sp_type_text(b);
+            spk(d, max, b);
+            sp_cat(d, max, ". code");
+            for (i = 0; sp_code[i]; i++) {
+                spk_char(d, max, sp_code[i]);
+                if (sp_code[i + 1u])
+                    sp_cat(d, max, ",");
+            }
+            sp_cat(d, max, ".");
+        } else
+            sp_cat(d, max, SPK_EQ[prm[P_ALGO] < NALGO ? prm[P_ALGO] : 0]);
         return;
     }
     if (ui.page == PG_WAVE) {                    /* the harmonics outside the window that sound */

@@ -32,7 +32,7 @@ Every control the FM-1 sends as a CC when you change it (the full table: [docs/S
 | NOTES OUT | velocity 29, length 30 |
 | OUTPUT | 3 D spin 31 |
 | WAVE | harmonics 1..4: 102..105, 5..8: 116..119, 9..12: 87..90, 13..16: 92..95 |
-| (buttons, ALGORITHM) | hold 64 (SEQ), freeze 80 (PLAY: on is frozen), algorithm 81 (one so far: STRANGE) |
+| (buttons, ALGORITHM) | hold 64 (SEQ), freeze 80 (PLAY: on is frozen), algorithm 81 (STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, SPROTT) |
 
 - Each value is spoken as the screen shows it: MIDItoSpeech reads the CC's value through the same table the FM-1
   uses (0..127 onto the control's range). The coefficients are the exception: each algorithm gives them its own names

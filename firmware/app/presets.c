@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* Presets (docs/SPEC.md "What is stored"): a sound is the algorithm, its coefficients and the sound's own settings
- * (prm[0 .. NSND), params.c). 38 factory presets in flash: F01..F16 STRANGE attractors found by
+ * (prm[0 .. NSND), params.c). 60 factory presets in flash: F01..F16 STRANGE attractors found by
  * tools/find_strange.py (seed 1993), then F17.. two to four for each later algorithm (their classic settings and a few
  * measured for this: docs/SPEC.md), each with a few settings; 32 user slots in one store record (slot 1).
- * PRESETS browses F01..F38 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
+ * PRESETS browses F01..F60 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
  * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record).
  * A sound includes WAVE's 16 harmonics (prm[P_H1 ..]): the factory presets are sines; a user slot keeps its own in
  * users.harm[] (a record from before them loads as sines). */
-#define NFACT 38u
+#define NFACT 60u
 #define PC_USER 96u              /* Program Change 96..127: the user slots (0..95: the factory ones), fixed as the
                                  * factory list grows */
 #define NUSER 32u
@@ -30,17 +30,33 @@ typedef struct {
 } user_rec_t;
 #define USERS_V1 (sizeof(uint8_t[NUSER]) + sizeof(preset_t[NUSER]))   /* the record before harm[] */
 
-typedef struct {                 /* a sound as get / apply / capture see it: the slot and its harmonics */
+typedef struct {                 /* a sound as get / apply / capture see it: the slot, its harmonics, its code */
     preset_t p;
     uint8_t harm[NHARM];
+    char code[CODE_N];           /* SPROTT's (expanded; else empty) */
 } psound_t;
 
 static user_rec_t users;
 
+/* SPROTT's codes, a record of their own (store slot 2: 64 bytes a code did not fit the others): the settings' sound
+ * and each user slot's. Not a code (empty, another algorithm's slot, damaged): ALGORITHM's default code */
+#define CODE_SLOT 2u
 typedef struct {
-    int16_t c[5];                /* as stored: in 1/div of each coefficient (attr.c ALG) */
+    char cur[CODE_N];
+    char user[NUSER][CODE_N];
+} codes_t;
+static codes_t codes;
+
+static int codes_save(void)                      /* 0: saved */
+{
+    return store_save(CODE_SLOT, APP_ID, &codes, sizeof codes) ? -1 : 0;
+}
+
+typedef struct {
+    int16_t c[5];                /* as stored: in 1/div of each coefficient (attr.c ALG); SPROTT: c[3] its DT */
     uint8_t rate, range, depth, fade, glide, quant, scale;
     uint8_t algo, ldepth, lrate, ltarget;        /* (left out: STRANGE, no drift) */
+    const char *code;            /* SPROTT: the code, as the book prints it (its shorthand) */
 } fact_t;
 
 /* tools/find_strange.py 16 1993: L (bits a step) 0.12 .. 0.66, every axis spreading at least 1.4. The settings
@@ -91,6 +107,34 @@ static const fact_t FACT[NFACT] = {
     {{100, 100, 1400, 30}, 70, 60, 32, 70, 10, 1, 2, AL_ROSSLER},       /* minor */
     {{180, 200}, 80, 36, 16, 50, 0, 0, 0, AL_THOMAS},
     {{70, 300}, 95, 60, 32, 75, 0, 1, 4, AL_THOMAS},                     /* pentatonic */
+    /* SPROTT: codes from his book (Appendix F: the selection, the special cases; the strongest of each type), in
+     * his shorthand; c[3] a flow's DT (0: the book's 0.1) */
+    {{0}, 80, 48, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0, SP_DEF},                     /* 2D quadratic, L 0.43 */
+    {{0}, 70, 36, 24, 60, 10, 1, 2, AL_SPROTT, 0, 0, 0, "EVBUQHNYPGJDF"},           /* minor */
+    {{0}, 85, 48, 32, 70, 0, 0, 0, AL_SPROTT, 0, 0, 0, "EMVWMGCMaMaRM"},           /* the Tinkerbell map */
+    {{0}, 80, 60, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0, "FRDLDHYKHKPWENJTOWOXD"},   /* 2D cubic */
+    {{0}, 75, 48, 24, 60, 20, 1, 4, AL_SPROTT, 0, 0, 0, "GMTBIQYTGHEOJFMLDRXEIFJHLUPBBUY"},   /* quartic, pentatonic */
+    {{0}, 90, 60, 32, 70, 0, 0, 0, AL_SPROTT, 0, 0, 0, "HPYIESIXFDBTDVPNOUFHZZPNFOCNTRINYYVMVLHHZLE"},   /* quintic */
+    {{0}, 80, 48, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0, "IIIQMSNRHWELIGAGIURCSRIWABJSESC"},   /* 3D quadratic */
+    {{0}, 70, 36, 24, 60, 10, 1, 3, AL_SPROTT, 0, 0, 0,
+     "JLDMKNSOMROLNJUIPQVIFKDIYJMYLSUIWGJFWHTIPRVUTBSGQKMHYPGIDKLPH"},             /* 3D cubic, dorian */
+    {{0}, 85, 60, 16, 60, 0, 0, 0, AL_SPROTT, 0, 0, 0,
+     "MINXSAGQQMMODEJKPNPITOHHGAQNNPJSUMWCQYQHHFPXIJMSFWPWLNWNQVLRH"},             /* 4D quadratic */
+    {{0}, 80, 36, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0, "QMCM3WM5iM2L2M7NM4JM"},    /* the Lorenz attractor */
+    {{0, 0, 0, 50}, 90, 48, 32, 70, 0, 0, 0, AL_SPROTT, 0, 0, 0, "QJFPNELMYBGVUOLEEMJJRICCDKLQMUK"},   /* 3D flow */
+    {{0, 0, 0, 40}, 85, 48, 24, 60, 0, 1, 6, AL_SPROTT, 0, 0, 0,
+     "RIAFAHLTKWQMGNCDYLEJNEDYULQPHJXKUAMSMDQWKZYDFMVBREESSEGMGOJHK"},             /* cubic flow, whole tone */
+    {{0}, 80, 48, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0,
+     "UKDGJLEXISFBNTDVQVMXQFXCGMQKOSUHDOFPYOOECJEEOPMNLSQCPEYJEYIGO"},             /* 4D flow */
+    {{0}, 90, 48, 16, 60, 0, 0, 0, AL_SPROTT, 0, 0, 0, "YWMW<M2RM3"},              /* the Lozi map */
+    {{0}, 75, 60, 24, 60, 0, 1, 1, AL_SPROTT, 0, 0, 0, "YCMC2M2WM3"},              /* the gingerbread man, major */
+    {{0}, 85, 48, 32, 70, 0, 0, 0, AL_SPROTT, 0, 0, 0, "YEBYSXDGLVB"},
+    {{0}, 80, 48, 24, 60, 0, 0, 0, AL_SPROTT, 0, 0, 0, "ZMEROSWMYGDQTKO"},         /* AND and OR */
+    {{0}, 80, 48, 24, 60, 0, 0, 0, AL_SPROTT, 0, 0, 0, "[IAWNTNHKJOCOSY"},         /* powers */
+    {{0}, 70, 60, 32, 70, 10, 0, 0, AL_SPROTT, 0, 0, 0, "\\MWM4dWqMW2M3dWq"},      /* the Chirikov (standard) map */
+    {{0}, 75, 48, 48, 80, 0, 1, 4, AL_SPROTT, 0, 0, 0, "]OTYGNE"},                 /* a web, pentatonic */
+    {{0}, 80, 36, 16, 50, 0, 0, 0, AL_SPROTT, 0, 0, 0, "^W2CM2KMRD"},              /* Duffing's two-well oscillator */
+    {{0}, 85, 48, 24, 60, 0, 0, 0, AL_SPROTT, 0, 0, 0, "^BVKBDVHIK"},              /* Birkhoff's bagel */
 };
 
 static void harm_sine(uint8_t *h)                /* WAVE's default: the fundamental alone */
@@ -151,18 +195,32 @@ static void presets_load(void)                   /* power-on: the user slots (no
         if (users.used[i])
             preset_check(&users.p[i], users.harm[i]);
     }
+    if (store_load(CODE_SLOT, APP_ID, &codes, sizeof codes) != (int32_t)sizeof codes)
+        memset(&codes, 0, sizeof codes);         /* (none yet, another app's: no codes; a slot's then the default) */
+    for (i = 0; i < NUSER; i++)
+        codes.user[i][CODE_N - 1u] = 0;
+    codes.cur[CODE_N - 1u] = 0;
 }
 
 static int preset_get(uint32_t code, psound_t *p)   /* a preset by its code: 0 when there is none */
 {
+    memset(p->code, 0, CODE_N);
     if (code < NFACT) {
         preset_from_fact(&p->p, code);
         harm_sine(p->harm);
+        if (FACT[code].code && sp_expand(FACT[code].code, p->code)) {   /* (EDIT's TYPE, AT 1, VALUE from it) */
+            p->p.coef[0] = (int16_t)sp_type_idx((uint8_t)p->code[0]);
+            p->p.coef[1] = 1;
+            p->p.coef[2] = (int16_t)(uint8_t)p->code[1];
+            p->p.coef[3] = FACT[code].c[3] ? FACT[code].c[3] : alg(AL_SPROTT)->c[3].def;
+        }
         return 1;
     }
     if (code >= PRE_USER && code < PRE_USER + NUSER && users.used[code - PRE_USER]) {
         p->p = users.p[code - PRE_USER];
         memcpy(p->harm, users.harm[code - PRE_USER], NHARM);
+        memcpy(p->code, codes.user[code - PRE_USER], CODE_N);
+        p->code[CODE_N - 1u] = 0;
         return 1;
     }
     return 0;
@@ -177,6 +235,8 @@ static void preset_capture(psound_t *p)          /* the sound now */
         p->p.coef[i] = coef_m[i];
     for (i = 0; i < NHARM; i++)
         p->harm[i] = prm[P_H1 + i];
+    for (i = 0; i < CODE_N; i++)
+        p->code[i] = prm[P_ALGO] == AL_SPROTT ? sp_code[i] : 0;
 }
 
 static int preset_differs(uint32_t code)          /* the sound changed since the preset was loaded (EDITED) */
@@ -192,6 +252,8 @@ static int preset_differs(uint32_t code)          /* the sound changed since the
     for (i = 0; i < NCOEF; i++)
         if (a.p.coef[i] != b.p.coef[i])
             return 1;
+    if (prm[P_ALGO] == AL_SPROTT && memcmp(a.code, b.code, CODE_N))   /* (both zero to the end) */
+        return 1;
     return memcmp(a.harm, b.harm, NHARM) != 0;
 }
 
@@ -207,7 +269,10 @@ static int preset_apply(uint32_t code)            /* PRESETS, Program Change: th
         coef_m[i] = p.p.coef[i];
     for (i = 0; i < NHARM; i++)
         prm[P_H1 + i] = p.harm[i];
+    if (prm[P_ALGO] == AL_SPROTT && !sp_set_code(p.code))
+        sp_default();
     prm[P_PRESET] = (uint8_t)code;
+    srch.active = 0;                             /* (a SEARCH running: this sound now, not its find) */
     snd.reset_req = 1;
     snd.notes_off_req = 1;
     return 1;
@@ -224,6 +289,11 @@ static int preset_store(uint32_t u)               /* SAVE's screen: the sound in
     users.used[u] = 1;
     if (store_save(PRE_SLOT, APP_ID, &users, sizeof users))
         return -1;
+    if (memcmp(codes.user[u], p.code, CODE_N)) {   /* (the codes' record only when it changes: a flash erase) */
+        memcpy(codes.user[u], p.code, CODE_N);
+        if (codes_save())
+            return -1;
+    }
     prm[P_PRESET] = (uint8_t)(PRE_USER + u);
     return 0;
 }

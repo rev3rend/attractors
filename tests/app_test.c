@@ -309,7 +309,7 @@ static void controls(void)
     check("PRESETS: F02 loaded, not edited", prm[P_PRESET] == 1u && coef_m[0] == -902 && !edited());
     host_turn(EN_PRESET, -2);
     host_frame();
-    check("PRESETS back past F01: the last (F38, a THOMAS)", prm[P_PRESET] == NFACT - 1u && prm[P_ALGO] == AL_THOMAS);
+    check("PRESETS back past F01: the last (F60, a SPROTT)", prm[P_PRESET] == NFACT - 1u && prm[P_ALGO] == AL_SPROTT);
     host_turn(EN_PRESET, 1);
     host_frame();
     check("... and on, round to F01 (STRANGE)", prm[P_PRESET] == 0u && prm[P_ALGO] == AL_STRANGE);
@@ -320,7 +320,7 @@ static void controls(void)
     {
         uint32_t pkt, got = 0;
         while (host_midi_out(&pkt))
-            got |= ((pkt >> 8) & 0xF0u) == 0xB0u && ((pkt >> 16) & 0x7Fu) == 81u && ((pkt >> 24) & 0x7Fu) == 18u;   /* (1 of 0..7) */
+            got |= ((pkt >> 8) & 0xF0u) == 0xB0u && ((pkt >> 16) & 0x7Fu) == 81u && ((pkt >> 24) & 0x7Fu) == 16u;   /* (1 of 0..8) */
         check("ALGORITHM: LOGISTIC, R at its default 3.700, no preset, the name shown, CC 81 sent",
               prm[P_ALGO] == AL_LOGISTIC && coef_m[0] == 3700 && coef_m[1] == 0 && prm[P_PRESET] == PRE_NONE &&
               msg_on() && !strcmp(ui.msg, "LOGISTIC") && got);
@@ -342,6 +342,21 @@ static void controls(void)
         int ok = 0;
         check("... and its L is what EDIT 2 measures", attr_lyap_m(0, (const int16_t *)coef_m, &ok) == srch.lyap_m && ok);
     }
+    press(B_REC);                                /* SEARCH, then a preset before it finds: the preset stays */
+    host_midi(0xC0, 4, 0);
+    render(256);
+    for (n = 0; n < 40u; n++)
+        host_frame();
+    check("SEARCH, then Program Change 4: F05 stays (the search stopped)", prm[P_PRESET] == 4u && !srch.active &&
+          coef_m[0] == 598);
+    press(B_REC);
+    host_turn(EN_ALGO, 1);
+    for (n = 0; n < 40u; n++)
+        host_frame();
+    check("... SEARCH, then ALGORITHM: LOGISTIC's default stays", prm[P_ALGO] == AL_LOGISTIC && !srch.active &&
+          coef_m[0] == 3700);
+    algo_set(AL_STRANGE, 0);
+    preset_apply(0);
     set_coefs(0, 0, 0, 0, 0);                    /* a fixed point: not chaotic */
     press(B_EDIT);
     press(B_EDIT);
@@ -361,6 +376,10 @@ static void power_cycle(void)                    /* the app's RAM gone, the flas
     memset(&ui, 0, sizeof ui);
     memset(&users, 0, sizeof users);
     memset(&snd, 0, sizeof snd);
+    memset(&codes, 0, sizeof codes);
+    memset(sp_code, 0, sizeof sp_code);
+    memset(&sp_main, 0, sizeof sp_main);
+    memset(&sp_isr, 0, sizeof sp_isr);
     host_boot();
     host_frame();
 }
@@ -836,7 +855,7 @@ static void sound(void)
     host_midi(0xC0, NFACT, 0);                   /* past the factory list, below the user slots: nothing */
     render(256);
     host_frame();
-    check("Program Change 38 (no preset there): F03 kept", prm[P_PRESET] == 2u);
+    check("Program Change 60 (no preset there): F03 kept", prm[P_PRESET] == 2u);
     preset_from_fact(&users.p[0], 5);
     harm_sine(users.harm[0]);
     users.used[0] = 1;
@@ -1753,9 +1772,9 @@ static uint32_t period_of(uint32_t algo, const int16_t *m)   /* distinct x value
     attr_coefs(algo, m, c);
     attr_start(algo, st);
     for (i = 0; i < 3000u; i++)
-        attr_map(algo, c, st);
+        attr_map(algo, c, &sp_main, st);
     for (i = 0; i < 200u; i++) {
-        attr_map(algo, c, st);
+        attr_map(algo, c, &sp_main, st);
         for (k = 0; k < n && fabsf(seen[k] - st[0]) > 1e-4f; k++)
             ;
         if (k == n) {
@@ -1768,7 +1787,7 @@ static uint32_t period_of(uint32_t algo, const int16_t *m)   /* distinct x value
 }
 
 static const char *const ALGO_SHOT[ALGO_MAX + 1u] = {"strange", "logistic", "henon", "lorenz", "dejong", "clifford",
-                                                     "rossler", "thomas"};
+                                                     "rossler", "thomas", "sprott"};
 
 static void algos(void)
 {
@@ -1785,7 +1804,7 @@ static void algos(void)
         for (i = 0; i < NCOEF; i++)
             m[i] = coef_m[i];
         l = attr_lyap_m(prm[P_ALGO], m, &ok);
-        chaotic += l >= ALG[prm[P_ALGO]].ly_min;
+        chaotic += l >= attr_ly_min(prm[P_ALGO]);
         fm1_in.notes = 1u << 12;
         render(FS / 2u);
         for (i = 0; i < 64u; i++)
@@ -1801,7 +1820,7 @@ static void algos(void)
     }
     printf("  (%u of %u factory presets chaotic, the rest periodic on purpose)\n", chaotic, NFACT);
     check("every factory preset: bounded, spreading, sounding, its trail in its window, a sine an axis", bad == 0u);
-    check("... 35 chaotic, 3 periodic (LOGISTIC's 4 and 3, HENON's 7)", chaotic == NFACT - 3u);
+    check("... 57 chaotic, 3 periodic (LOGISTIC's 4 and 3, HENON's 7)", chaotic == NFACT - 3u);
     {
         psound_t p;
         uint32_t p17, p18, p24;
@@ -1956,7 +1975,7 @@ static void algos(void)
         fm1_in.notes = 0;
     }
     {   /* HOME for a factory preset of each (build/shots/home_<algo>.png): the trail as it plays, XY for the 2D ones */
-        static const uint8_t F[8] = {0, 19, 20, 24, 27, 30, 33, 36};
+        static const uint8_t F[9] = {0, 19, 20, 24, 27, 30, 33, 36, 38};
         char path[64];
         for (a = 0; a <= ALGO_MAX; a++) {
             quiet();
@@ -2024,8 +2043,8 @@ static void algos(void)
         check("... HENON and ROSSLER said as names, DE JONG as words", !strcmp(d, "Henon") &&
               (d[0] = 0, spk(d, sizeof d, "DE JONG"), !strcmp(d, "de jong")) &&
               (d[0] = 0, spk(d, sizeof d, "ROSSLER"), !strcmp(d, "Rossler")));
-        for (a = 0, bad = 0; a <= ALGO_MAX; a++)
-            bad += !SPK_EQ[a] || !ALG[a].eq[0];
+        for (a = 0, bad = 0; a <= ALGO_MAX; a++)     /* (SPROTT: its code instead) */
+            bad += a != AL_SPROTT && (!SPK_EQ[a] || !ALG[a].eq[0]);
         algo_set(AL_THOMAS, 0);
         ui.page = PG_EDIT2;
         d[0] = 0;
@@ -2033,6 +2052,185 @@ static void algos(void)
         check("... every algorithm's equations, shown and spoken; THOMAS's: sine of Y, minus B times X",
               bad == 0u && strstr(d, "X changes by sine of Y, minus B times X") != 0);
     }
+    algo_set(AL_STRANGE, 0);
+    preset_apply(0);
+    page_to(PG_HOME);
+    frames(2);
+    quiet();
+}
+
+/* ---------------------------------------------------------------- SPROTT --- */
+static int32_t sp_l(const char *shorthand)       /* a code's L as the firmware measures it (-1000000: not a code) */
+{
+    char b[CODE_N];
+    sprott_t p;
+    float c[NCOEF] = {0};
+    int ok;
+    if (!sp_expand(shorthand, b) || !sp_parse(b, &p))
+        return LY_NONE;
+    c[0] = (float)sp_type_idx(p.t);
+    c[1] = 1.0f;
+    c[2] = (float)(uint8_t)b[1];
+    c[3] = 0.1f;
+    return attr_lyap(AL_SPROTT, c, &p, &ok);
+}
+
+static void sprott(void)
+{
+    char b[CODE_N], v[32], d[SPK_D];
+    uint32_t t, i, bad, n;
+    sprott_t p;
+    /* his shorthand, his types */
+    check("SPROTT shorthand: EWM?MPM2WM4 (Henon) is EWM?MPMMWMMMM", sp_expand("EWM?MPM2WM4", b) &&
+          !strcmp(b, "EWM?MPMMWMMMM"));
+    check("... a digit after a count is a coefficient: Rossler's ...M30M ends MMM0M",
+          sp_expand("QM5IM2IM2QM3NM4NM3QM30M", b) && str_len(b) == 31u && !strcmp(b + 26, "MMM0M"));
+    check("... not a code: a type not offered (K: 105 coefficients), too short, too long",
+          !sp_expand("KMM", b) && !sp_expand("EMM", b) && !sp_expand("EWM?MPM2WM5", b));
+    {
+        static const uint8_t M[NSPT] = {3, 4, 5, 6, 12, 20, 30, 42, 30, 60, 60, 30, 60, 60, 10, 14, 14, 18, 6, 9};
+        for (bad = 0, t = 0; t < NSPT; t++)
+            bad += !sp_info((uint8_t)SP_TYPES[t], &p) || p.m != M[t];
+        check("the types' coefficients as Appendix E: A 3 .. H 42, I 30, J 60, M 60, Q 30, R 60, U 60, Y .. ^",
+              bad == 0u);
+        check("... I: 3 axes; M, U: 4 dimensions, 3 heard; Q, U, ^: flows",
+              sp_info('I', &p) && p.nax == 3u && !p.flow && sp_info('M', &p) && p.d == 4u && p.nax == 3u &&
+              sp_info('U', &p) && p.flow && p.d == 4u && sp_info('Q', &p) && p.flow && p.d == 3u &&
+              sp_info('^', &p) && p.flow && p.nax == 2u);
+    }
+    {   /* L: as a reference model (tools: Appendix E in Python, doubles) measures it; the book's beside */
+        static const struct { const char *code, *name; int32_t ref, book; } BK[] = {
+            {"EMVWMGCMaMaRM", "Tinkerbell", 285, 270}, {"YWMW<M2RM3", "Lozi", 664, 680},
+            {"YCMC2M2WM3", "gingerbread man", 80, 110}, {"\\MWM4dWqMW2M3dWq", "Chirikov", 30, 40},
+            {"QMCM3WM5iM2L2M7NM4JM", "Lorenz", 12, 15}, {"^W2CM2KMRD", "Duffing", 13, 15},
+            {"EWM?MPM2WM4", "Henon", 588, 600}};
+        for (bad = 0, i = 0; i < sizeof BK / sizeof BK[0]; i++) {
+            int32_t l = sp_l(BK[i].code), tol = BK[i].ref / 4 + 3;   /* (1200 steps in float: within ~25 %) */
+            printf("  (L %s: %d, the model %d, the book %d)\n", BK[i].name, (int)l, (int)BK[i].ref, (int)BK[i].book);
+            bad += l < BK[i].ref - tol || l > BK[i].ref + tol;
+        }
+        check("SPROTT's L: Tinkerbell, Lozi, gingerbread man, Chirikov, Lorenz, Duffing, Henon as the model (+-25 %)",
+              bad == 0u);
+    }
+    /* F39: his strongest 2D quadratic map; EDIT's four */
+    quiet();
+    preset_apply(38);
+    page_to(PG_EDIT);
+    frames(2);
+    sp_expand(SP_DEF, b);
+    check("F39: SPROTT, its code; TYPE E, AT 1, VALUE its first", prm[P_ALGO] == AL_SPROTT && !strcmp(sp_code, b) &&
+          coef_m[0] == 4 && coef_m[1] == 1 && coef_m[2] == b[1]);
+    knob_value(K_COEF, v);
+    check("EDIT: TYPE \"E 2D MAP\"", !strcmp(v, "E 2D MAP"));
+    knob_value(K_COEF + 1u, v);
+    check("... AT \"1 OF 12\"", !strcmp(v, "1 OF 12"));
+    knob_value(K_COEF + 2u, v);
+    check("... VALUE \"M +0.0\" (M: 0)", !strcmp(v, "M +0.0"));
+    knob_value(K_COEF + 3u, v);
+    check("... DT \"-\" (a map has none)", !strcmp(v, "-"));
+    fm1_in.notes = 1u << 12;
+    render(FS / 2u);
+    {
+        uint32_t peakh = 0, k, moved = 0;
+        for (i = 0; i < 64u; i++)
+            for (k = 0; k < 3u; k++) {
+                uint32_t a = (uint32_t)abs(hist[(hist_n - 1u - i) % HN][k]);
+                peakh = a > peakh ? a : peakh;
+                moved += hist[(hist_n - 1u - i) % HN][k] != hist[(hist_n - 2u - i) % HN][k];
+            }
+        check("... the ISR plays the code (its copy, the window measured: the trail within +-2.1, moving)",
+              sp_isr.t == 'E' && !memcmp(sp_isr.a, sp_main.a, sizeof sp_isr.a) && peakh <= (uint32_t)(2.1f * HQ) &&
+              moved > 20u && peak(buf, FS / 2u) > 500);
+    }
+    host_turn(EN_K2, 2);
+    frames(2);
+    check("AT +2: 3, VALUE shows the third (P +0.3)", coef_m[1] == 3 && coef_m[2] == 'P' && msg_on() &&
+          !strcmp(ui.msg, "AT 3 OF 12"));
+    host_turn(EN_K3, 5);
+    frames(2);
+    render(FS / 10u);                            /* (a step or more: the ISR takes the new code at its next) */
+    printf("  (VALUE turned: \"%s\", the code %s, edited %d, the ISR's a3 %.2f)\n", ui.msg, sp_code, edited(),
+           sp_isr.a[2]);
+    check("VALUE +5: the code's third is U (+0.8), shown, edited; the ISR has it",
+          sp_code[3] == 'U' && !strcmp(ui.msg, "VALUE U +0.8") && edited() && sp_isr.a[2] > 0.79f &&
+          sp_isr.a[2] < 0.81f);
+    host_midi(0xB0, CC_COEF0 + 2u, 127);
+    render(CTL);
+    frames(2);
+    check("CC 110 (VALUE) 127: ~ (+4.9)", sp_code[3] == '~' && coef_m[2] == 126);
+    prm[P_LTARGET] = 1;
+    prm_text(v, P_LTARGET);
+    prm[P_LTARGET] = 2;
+    prm_text(b, P_LTARGET);
+    check("LFO TARGET: AT never drifts (NONE), VALUE does", !strcmp(v, "NONE") && !strcmp(b, "VALUE"));
+    prm[P_LTARGET] = 0;
+    /* TYPE: a code of the new type, then SEARCH finds one (a frame's budget of candidates at a time) */
+    host_turn(EN_K1, 4);                         /* E -> I: 3D quadratic */
+    frames(1);
+    check("TYPE +4: I (3D), the code all M, SEARCH on", sp_code[0] == 'I' && str_len(sp_code) == 31u && srch.active);
+    for (n = 0; srch.active && n < 2u * SEARCH_TRIES; n++)
+        host_frame();
+    printf("  (SEARCH I: %u frames, %s, L %d)\n", n, sp_code, (int)srch.lyap_m);
+    check("... found: a chaotic 3D code, its L measured", srch.result == 1 && sp_code[0] == 'I' &&
+          srch.lyap_m >= 10 && attr_axes(AL_SPROTT) == 3u);
+    for (bad = 0, t = 0; t < NSPT; t++) {        /* every type within SEARCH's frames */
+        int16_t now[NCOEF] = {(int16_t)t, 1, 77, 100}, out[NCOEF];
+        for (n = 0; n < SEARCH_TRIES && !attr_search_try(AL_SPROTT, now, out); n++)
+            ;
+        printf("  (SEARCH %c: %u frames)\n", SP_TYPES[t], n);
+        bad += n >= SEARCH_TRIES || (uint32_t)(uint8_t)sp_found[0] != (uint8_t)SP_TYPES[t];
+    }
+    check("SEARCH finds a code of every type within its frames", bad == 0u);
+    /* stored: a user slot, the settings, another app's codes, a damaged one */
+    preset_apply(40);                            /* F41: Tinkerbell */
+    sp_expand("EMVWMGCMaMaRM", b);
+    preset_store(6);
+    power_cycle();
+    preset_apply(PRE_USER + 6u);
+    check("a user slot keeps its code (power cycle): Tinkerbell", prm[P_ALGO] == AL_SPROTT && !strcmp(sp_code, b));
+    preset_apply(47);                            /* F48: Lorenz's code */
+    sp_expand("QMCM3WM5iM2L2M7NM4JM", b);
+    hold_save();
+    power_cycle();
+    check("the settings keep it (SAVE held, power cycle): Lorenz, a flow at DT 0.100",
+          prm[P_ALGO] == AL_SPROTT && !strcmp(sp_code, b) && sp_main.flow && coef_m[3] == 100);
+    {
+        uint8_t other[300];
+        memset(other, 7, sizeof other);
+        store_save(CODE_SLOT, 0x12345678u, other, sizeof other);   /* (both copies: the slot's A and B) */
+        store_save(CODE_SLOT, 0x12345678u, other, sizeof other);
+        power_cycle();
+        sp_expand(SP_DEF, b);
+        check("another app's codes: the default code (the settings still SPROTT)", prm[P_ALGO] == AL_SPROTT &&
+              !strcmp(sp_code, b) && users.used[6]);
+        memcpy(codes.user[6], "KXXX", 5);
+        preset_apply(PRE_USER + 6u);
+        check("a slot's code that is none: the default", !strcmp(sp_code, b));
+    }
+    /* EDIT 2: the type and the code, shown and spoken */
+    preset_apply(45);                            /* F46: 3D cubic, the longest */
+    page_to(PG_EDIT2);
+    frames(2);
+    host_clipped = 0;
+    app_redraw = 1;
+    host_frame();
+    host_png("build/shots/edit2_sprott_j.png");
+    check("EDIT 2 with a 61-character code: nothing cut (build/shots/edit2_sprott_j.png)", host_clipped == 0u);
+    preset_apply(38);
+    d[0] = 0;
+    spk_page(d, sizeof d);
+    printf("  (EDIT 2 on F39: \"%s\")\n", d);
+    check("spoken: the type in words, then the code character by character",
+          strstr(d, "E, 2 D quadratic map. code E, M, Q, P, U, K") != 0);
+    sp_expand("EWM?MPM2WM4", b);
+    sp_set_code(b);
+    coef_m[1] = 3;
+    frames(2);
+    d[0] = 0;
+    spk_value(d, sizeof d, K_COEF + 2u);
+    check("... a character that is no letter: VALUE \"? -1.4\" said \"question mark minus 1.4\"",
+          !strcmp(d, "question mark minus 1.4"));
+    fm1_in.notes = 0;
     algo_set(AL_STRANGE, 0);
     preset_apply(0);
     page_to(PG_HOME);
@@ -2051,6 +2249,7 @@ int main(void)
     sound();
     wave();
     algos();
+    sprott();
     usb_audio();
     reader();
     puts(failed ? "APP TEST FAILED" : "app test passed");

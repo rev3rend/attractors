@@ -160,8 +160,8 @@
       "81": {
         "label": "algorithm",
         "data": "enumsplit",
-        "split": [0, 10, 28, 46, 64, 82, 100, 118],
-        "enum": ["strange", "logistic", "Henon", "lorenz", "de jong", "clifford", "Rossler", "Thomas"]
+        "split": [0, 8, 24, 40, 56, 72, 88, 104, 120],
+        "enum": ["strange", "logistic", "Henon", "lorenz", "de jong", "clifford", "Rossler", "Thomas", "Sprott"]
       },
       "85": {
         "label": "view",

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The settings record (docs/SPEC.md "What is stored"), store slot 0: the coefficients first, then prm[] whole. Append
+/* The settings record (docs/SPEC.md "What is stored"), store slot 0: the coefficients first, then prm[] whole (SPROTT's
+ * code: in the codes' record, presets.c, slot 2). Append
  * only: prm[] grows at its end, so an older (shorter) record leaves the newer settings at their defaults. Loaded at
  * power-on over the defaults (F01's sound), saved by SAVE held. Every value is checked: another firmware's record
  * reads as none (APP_ID), a damaged or older one is clamped. */
@@ -29,6 +30,8 @@ static void data_load(void)
     coef_check(prm[P_ALGO], d.coef);             /* (the algorithm's own ranges: after prm[]) */
     for (i = 0; i < NCOEF; i++)
         coef_m[i] = d.coef[i];
+    if (prm[P_ALGO] == AL_SPROTT && !sp_set_code(codes.cur))   /* (presets_load read the codes) */
+        sp_default();
     snd.reset_req = 1;
 }
 
@@ -40,5 +43,11 @@ static int data_save(void)                       /* 0: saved and read back */
         d.coef[i] = coef_m[i];
     for (i = 0; i < NPRM; i++)
         d.prm[i] = prm[i];
-    return store_save(DATA_SLOT, APP_ID, &d, sizeof d) ? -1 : 0;
+    if (store_save(DATA_SLOT, APP_ID, &d, sizeof d))
+        return -1;
+    if (prm[P_ALGO] == AL_SPROTT && memcmp(codes.cur, sp_code, CODE_N)) {   /* (SPROTT's code: its own record) */
+        memcpy(codes.cur, sp_code, CODE_N);
+        return codes_save();
+    }
+    return 0;
 }

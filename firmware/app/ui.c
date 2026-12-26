@@ -444,6 +444,8 @@ static void draw_foot(void)
     cv_blit(0, FOOT_Y);
 }
 
+static uint32_t coef_sig(void);
+
 /* a page: its title (and SOON), four rows (name, value, a bar), the small view */
 static uint32_t sig_page(void)
 {
@@ -451,6 +453,7 @@ static uint32_t sig_page(void)
     for (k = 0; k < 4u; k++)
         h = hmix(h, knob_sig(page_knob(ui.page, k)));
     if (ui.page == PG_EDIT2) {
+        h = hmix(h, coef_sig());                 /* (SPROTT's code) */
         h = hmix(h, (uint32_t)srch.lyap_m);
         h = hmix(h, ui.coef_sig != srch.lyap_sig);
     }
@@ -493,6 +496,39 @@ static void draw_title(const char *s)            /* a page's name, AREA_Y .. ROW
     cv_blit(0, AREA_Y);
 }
 
+/* SPROTT's EDIT 2 (in the canvas of the equations): what the type is, then the code on a grid (SP_LINE a line, a
+ * cell of SP_CELL each: three lines hold the longest), the character at AT selected */
+#define SP_LINE 23u
+#define SP_CELL 10
+static void sp_type_text(char *b)                /* "E: 2D QUADRATIC MAP", "Y: ABS (SPECIAL)" */
+{
+    char *p = b;
+    *p++ = (char)sp_main.t;
+    p = cat(p, ": ");
+    if (!sp_main.o)
+        cat(cat(p, SP_TYPE_N[sp_type_idx(sp_main.t)] + 2), " (SPECIAL)");
+    else
+        cat(cat(cat(unum(p, sp_main.d), "D "), SP_ORDER_N[sp_main.o]), sp_main.flow ? " FLOW" : " MAP");
+}
+
+static void sp_draw_code(void)
+{
+    char b[40];
+    uint32_t n, k, at = (uint32_t)coef_m[1];
+    sp_type_text(b);
+    cv_text_fit(4, 2, &AF_M, b, T_TEXT, T_BG, 232);
+    for (n = 0; n * SP_LINE < str_len(sp_code) && n < 3u; n++)
+        for (k = 0; k < SP_LINE && sp_code[n * SP_LINE + k]; k++) {
+            char c[2] = {sp_code[n * SP_LINE + k], 0};
+            int32_t x = 4 + (int32_t)k * SP_CELL, y = 22 + (int32_t)n * 16;
+            if (n * SP_LINE + k == at) {         /* AT: a selected cell */
+                cv_rect(x, y - 1, SP_CELL, 16, T_SEL);
+                cv_text_on(x + (SP_CELL - text_w(&AF_S, c)) / 2, y, &AF_S, c, T_INK, T_SEL);
+            } else
+                cv_text(x + (SP_CELL - text_w(&AF_S, c)) / 2, y, &AF_S, c, n + k ? T_TEXT : T_THEME);
+        }
+}
+
 static void draw_page(void)                      /* the title, four rows, the small view (EDIT 2: L, the equations) */
 {
     uint32_t k;
@@ -516,9 +552,12 @@ static void draw_page(void)                      /* the title, four rows, the sm
         cv_text_fit(4, 12, &AF_M, b, srch.lyap_m > 0 ? T_TEXT : T_MID, T_BG, 232);
         cv_blit(0, ROW_Y + ROW_H);
         cv_begin(240, 2u * ROW_H, T_BG);
-        for (k = 0; k < 3u; k++)
-            if (alg(prm[P_ALGO])->eq[k])
-                cv_text_fit(4, 6 + (int32_t)k * 18, &AF_M, alg(prm[P_ALGO])->eq[k], T_TEXT, T_BG, 232);
+        if (prm[P_ALGO] == AL_SPROTT)
+            sp_draw_code();
+        else
+            for (k = 0; k < 3u; k++)
+                if (alg(prm[P_ALGO])->eq[k])
+                    cv_text_fit(4, 6 + (int32_t)k * 18, &AF_M, alg(prm[P_ALGO])->eq[k], T_TEXT, T_BG, 232);
         cv_blit(0, ROW_Y + 2u * ROW_H);
         return;
     }
@@ -658,7 +697,18 @@ static void search_start(void)
     msg("SEARCHING");
 }
 
-static void search_frame(void)                   /* one candidate a frame */
+static uint32_t coef_sig(void)                   /* the coefficients (SPROTT: and its code) as one number */
+{
+    uint32_t i, s = 0;
+    for (i = 0; i < NCOEF; i++)
+        s = hmix(s, (uint32_t)(uint16_t)coef_m[i]);
+    if (prm[P_ALGO] == AL_SPROTT)
+        for (i = 0; sp_code[i]; i++)
+            s = hmix(s, (uint8_t)sp_code[i]);
+    return s;
+}
+
+static void search_frame(void)                   /* one candidate a frame (SPROTT: a frame's budget of them) */
 {
     int16_t c[NCOEF];
     uint32_t i;
@@ -668,16 +718,17 @@ static void search_frame(void)                   /* one candidate a frame */
     for (i = 0; i < NCOEF; i++)
         c[i] = coef_m[i];
     if (attr_search_try(prm[P_ALGO], c, c)) {
+        int32_t l = srch.lyap_m;
+        if (prm[P_ALGO] == AL_SPROTT)
+            sp_set_code(sp_found);
         for (i = 0; i < NCOEF; i++)
             coef_m[i] = c[i];
+        srch.lyap_m = l;
         prm[P_PRESET] = PRE_NONE;
         snd.reset_req = 1;
         srch.active = 0;
         srch.result = 1;
-        ui.coef_sig = srch.lyap_sig = 0;         /* (measured: the candidate's L) */
-        for (i = 0; i < NCOEF; i++)
-            ui.coef_sig = hmix(ui.coef_sig, (uint32_t)(uint16_t)coef_m[i]);
-        srch.lyap_sig = ui.coef_sig;
+        ui.coef_sig = srch.lyap_sig = coef_sig();   /* (measured: the candidate's L) */
         fix(cat(b, "FOUND L="), (uint32_t)srch.lyap_m, 1000u, 3u);
         msg(b);
     } else if (++srch.tries >= SEARCH_TRIES) {
@@ -687,15 +738,49 @@ static void search_frame(void)                   /* one candidate a frame */
     }
 }
 
+/* SPROTT's EDIT (main loop, before SEARCH): TYPE turned (a knob, its CC): a code of that type, all 0, and SEARCH
+ * finds one; AT moved: VALUE shows that coefficient; VALUE turned: the code's character */
+static void sp_frame(void)
+{
+    uint32_t t, at, m, i;
+    char b[CODE_N];
+    if (prm[P_ALGO] != AL_SPROTT)
+        return;
+    t = (uint32_t)coef_m[0] < NSPT ? (uint32_t)coef_m[0] : 0u;
+    if (t != sp_type_idx((uint8_t)sp_code[0])) {
+        m = sp_type_m(t);
+        b[0] = SP_TYPES[t];
+        for (i = 1; i <= m; i++)
+            b[i] = 'M';
+        b[m + 1u] = 0;
+        coef_m[1] = 1;
+        sp_set_code(b);
+        prm[P_PRESET] = PRE_NONE;
+        snd.reset_req = 1;
+        search_start();
+        return;
+    }
+    at = coef_m[1] >= 1 && coef_m[1] <= sp_main.m ? (uint32_t)coef_m[1] : 1u;
+    if (at != sp_at) {
+        sp_at = (uint8_t)at;
+        coef_m[2] = (int16_t)(uint8_t)sp_code[at];
+        return;
+    }
+    if (coef_m[2] != (int16_t)(uint8_t)sp_code[at] && coef_m[2] >= 33 && coef_m[2] <= 126) {
+        for (i = 0; i < CODE_N; i++)
+            b[i] = sp_code[i];
+        b[at] = (char)coef_m[2];
+        sp_set_code(b);
+    }
+}
+
 static void lyap_frame(void)                     /* EDIT 2's L: measured once the coefficients rest */
 {
-    uint32_t i, s = 0;
+    uint32_t i, s = coef_sig();
     int16_t m[NCOEF];
     int ok;
-    for (i = 0; i < NCOEF; i++) {
+    for (i = 0; i < NCOEF; i++)
         m[i] = coef_m[i];
-        s = hmix(s, (uint32_t)(uint16_t)m[i]);
-    }
     if (s != ui.coef_sig) {
         ui.coef_sig = s;
         ui.coef_t = fm1_ms;
@@ -714,8 +799,11 @@ static void algo_set(uint32_t a, int cc)
     if (a > ALGO_MAX || a == prm[P_ALGO])
         return;
     prm[P_ALGO] = (uint8_t)a;
+    srch.active = 0;                             /* (a SEARCH running: for the algorithm it began in) */
     for (i = 0; i < NCOEF; i++)
         coef_m[i] = i < attr_ncoef(a) ? alg(a)->c[i].def : 0;
+    if (a == AL_SPROTT)
+        sp_default();
     prm[P_PRESET] = PRE_NONE;
     snd.reset_req = 1;
     snd.notes_off_req = 1;
@@ -969,6 +1057,7 @@ static void ui_frame(void)
             if ((e = panel_enc(EN_K1 + k)) != 0)
                 prm_turn(page_knob(ui.page, k), e);
     }
+    sp_frame();
     search_frame();
     lyap_frame();
     wave_frame();                                /* WAVE: a slice of a new table, if the harmonics changed */

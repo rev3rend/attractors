@@ -61,11 +61,12 @@ static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
-static const char *const ALGO_N[8] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD", "ROSSLER",
-                                      "THOMAS"};
-#define ALGO_MAX 7u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
+static const char *const ALGO_N[9] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD", "ROSSLER",
+                                      "THOMAS", "SPROTT"};
+#define ALGO_MAX 8u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
 static uint32_t attr_ncoef(uint32_t algo);       /* (attr.c: the algorithm's coefficients and their names) */
 static const char *attr_coef_name(uint32_t algo, uint32_t i);
+static int attr_drifts(uint32_t algo, uint32_t i);
 
 static const prm_t PRM[NPRM] = {
     [P_RATE] = {"RATE", 0, 100, 80, F_RATE, 0},          /* 0.5 .. 500 steps/s; 80: ~126/s */
@@ -332,7 +333,7 @@ static void prm_text(char *b, uint32_t id)       /* the value as the screen show
         break;
     }
     case F_TARGET:                               /* the coefficient's own name; one the algorithm lacks: NONE */
-        cat(b, v >= 5u ? "ALL" : v < attr_ncoef(prm[P_ALGO]) ? attr_coef_name(prm[P_ALGO], v) : "NONE");
+        cat(b, v >= 5u ? "ALL" : attr_drifts(prm[P_ALGO], v) ? attr_coef_name(prm[P_ALGO], v) : "NONE");
         break;
     case F_BPM:
         cat(unum(b, v), " BPM");

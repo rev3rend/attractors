@@ -29,17 +29,17 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | OCT− / OCT+ | Octave of the keys, −3..+3 (shown in the status row). Both held 5 s: recovery (taken by the platform). |
 | ARP | WAVE: the bank's waveform as 16 harmonics (see Sound); LED on while the page is open. |
 | PLAY | RUN / FREEZE: freeze stops the iteration (the bank holds its current pitches, the trail stops); again resumes. LED on while running. A MIDI Start / Continue / Stop does the same when following a clock. |
-| REC | SEARCH: finds a new chaotic attractor for the current algorithm (random coefficients kept only if bounded and the Lyapunov exponent is positive, as Sprott's search); the trail restarts, the coefficients show on screen ("SEARCH: FOUND", or "NONE FOUND" after the try limit). The result can be saved as a preset. |
+| REC | SEARCH: finds a new chaotic attractor for the current algorithm (random coefficients kept only if bounded and the Lyapunov exponent is positive, as Sprott's search); the trail restarts, the coefficients show on screen ("SEARCH: FOUND", or "NONE FOUND" after the try limit). The result can be saved as a preset. SPROTT: random codes of the type set (A..Y each, as his searches), as many a frame as a budget allows (most run away in a few steps). A preset or ALGORITHM stops a SEARCH that is running. |
 | SEQ | HOLD on/off: the last key keeps sounding after release; off releases it. LED on while held (as the other firmwares' note hold). MIDI notes out are always on (until 2026-12-26 SEQ switched them). |
 | HOME | The HOME page; pressed again on HOME, cycles the view 3D → XY → XZ → YZ → 3D. |
-| EDIT | The coefficients page: KNOB 1..4 = the algorithm's first four (A..D; R; SIGMA, RHO, BETA, DT), each in its own range and step; SELECT on this page pages to EDIT 2 (STRANGE's E, L, the equations). |
+| EDIT | The coefficients page: KNOB 1..4 = the algorithm's first four (A..D; R; SIGMA, RHO, BETA, DT), each in its own range and step; SELECT on this page pages to EDIT 2 (STRANGE's E, L, the equations). SPROTT: TYPE (the code's first letter: a code of that type, all 0, and SEARCH starts), AT (which coefficient, 1..M), VALUE (that coefficient's character, ! .. ~: −4.4..+4.9), DT (the flows' step; a map: "-"); EDIT 2 shows the type in words and the whole code, AT's character selected. |
 | SCL | The scale page: QUANTIZE (OFF / ON), SCALE (CHROMATIC, MAJOR, MINOR, DORIAN, PENTA MAJ, PENTA MIN, WHOLE TONE, HARM MINOR, OCTAVES, FIFTHS), ROOT (C..B; default: follows the key), MIDI SNAP (MIDI notes always on semitones: fixed on). |
 | ENV | ATTACK (1 ms..5 s), RELEASE (1 ms..10 s), AGE FADE (how much older states drop in level: 0 % flat .. 100 % steep), GLIDE (0..2 s, per oscillator, and for the centre). |
 | LFO | Coefficient drift: RATE (0.01..5 Hz), DEPTH (0..100 %: up to ± an eighth of the coefficient's range, STRANGE's ±0.5), TARGET (a coefficient by the algorithm's name, ALL; NONE for one it lacks), SHAPE (SINE, TRIANGLE, RANDOM). The attractor morphs slowly. |
 | FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
 | GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound), 3D SPIN (the 3D view's rotation). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
-| ALGORITHM | Picks the algorithm: STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS (Sprott's polynomial codes later). Its own coefficients at their classic values, the sound's other settings kept, no preset; the trail restarts; CC 81. |
+| ALGORITHM | Picks the algorithm: STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, SPROTT (his codes). Its own coefficients at their classic values, the sound's other settings kept, no preset; the trail restarts; CC 81. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
 | SELECT | Moves between the pages (and the sub-pages of EDIT and GLO); on WAVE it first moves the window of four harmonics (H1-H4 .. H13-H16), past its ends the page. |
 | KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
@@ -140,8 +140,34 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
     C 4..14: ~80 % chaotic; THOMAS B 0.08..0.21: ~65 %); chaotic enough: L >= 0.05 bits a step for the maps, 0.003
     for the flows, each measured at its own fixed DT (LORENZ 0.01, ROSSLER 0.05, THOMAS 0.1: 1200 steps cover
     several turns) with its shadow 100 x farther (float rounding at values of 20).
-  - Sprott's polynomial codes (A–P maps, Q–X flows, many coefficients: SEARCH and a code on EDIT rather than knobs)
-    and his special cases (Y–^): next.
+- **SPROTT** (built 2026-12-26, `sprott.c`): the systems of Sprott's book by their codes. The first character is the
+  type, each one after it a coefficient, (character − 'M') / 10 (his Table 2-1: A..Y −1.2..+1.2; any printable
+  character −4.4..+4.9). The types offered (his Appendix E; a code is at most 61 characters, 64 bytes stored):
+
+  | Type | What | Coefficients |
+  | --- | --- | --- |
+  | A..D | 1D polynomial maps, order 2..5 (the view's y: the x before) | 3..6 |
+  | E..H | 2D maps, order 2..5 | 12, 20, 30, 42 |
+  | I, J | 3D maps, order 2, 3 | 30, 60 |
+  | M | a 4D map, order 2 (x, y, z heard) | 60 |
+  | Q, R | 3D polynomial flows, order 2, 3: x += DT × the polynomial (Euler, as the book; DT 0.1 his) | 30, 60 |
+  | U | a 4D flow, order 2 | 60 |
+  | Y | x' = a1 + a2 x + a3 y + a4 \|x\| + a5 \|y\|, y' alike | 10 |
+  | Z | BASIC's AND and OR of rounded products | 14 |
+  | [ | powers: a4 \|x\|^a5 ... | 14 |
+  | \ | sines: a4 sin(a5 x + a6) ... | 18 |
+  | ] | a web: a kick, then a turn of 2π / (13 + 10 a6) | 6 |
+  | ^ | a forced oscillator (a flow; z the forcing's phase) | 9 |
+
+  Not offered: K, L, N..P, S, T, V..X (105..504 coefficients). The polynomial terms are in his order (PROG08's
+  loops). His shorthand (a digit after a character repeats it; a digit right after that one is a coefficient) is
+  read for the factory presets; codes are kept expanded. Each code is heard in its own window: the extent of 1200
+  steps after 300, measured when the code changes (as his program resizes its screen), and the ISR's copy widens
+  when the orbit steps outside it (some codes wander out now and then), so a pitch never leaves RANGE. L: maps
+  chaotic enough at 0.01 bits a step, flows 0.003 a step of 0.1. Checked against a Python model of Appendix E: 228
+  of the book's codes give his L; the firmware's L for Tinkerbell, Lozi, the gingerbread man, Chirikov, Lorenz,
+  Duffing and Henon within 25 % of the model's (1200 steps in float). SEARCH (random A..Y codes of the type, a
+  budget of 100 000 terms a frame): found for every type within its 400 frames in the tests (I in ~14, U ~33).
 
 ## Timing and sequencing
 
@@ -170,8 +196,13 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   in ~30 s, a loop of 8 to chaos to the 3 and back; 3.99), F21..F24 HENON (1.4/0.3; 1.08/0.3; 1.0/0.4; 1.3/0.3: a
   loop of 7 at DEPTH 1), F25..F27 LORENZ (the classic; 16/45.92/4 faster; the classic slow and wide, DT 0.004),
   F28..F30 DE JONG, F31..F33 CLIFFORD (well-known sets), F34..F36 ROSSLER (the classic 0.2/0.2/5.7; C 9; the wide
-  0.1/0.1/14), F37..F38 THOMAS (B 0.18; 0.07, the slow wander between cells). Program Change: 0..95 the factory ones
-  (38 now), 96..127 the user slots U01..U32, fixed as the factory list grows (they followed the factory ones before).
+  0.1/0.1/14), F37..F38 THOMAS (B 0.18; 0.07, the slow wander between cells), F39..F60 SPROTT (from his book: the
+  strongest of each type in his selection, E F G H I J M Q R U Y Z [ ], and his special cases Tinkerbell, Lorenz,
+  Lozi, the gingerbread man, Chirikov, Duffing's two-well oscillator, Birkhoff's bagel). Program Change: 0..95 the
+  factory ones (60 now), 96..127 the user slots U01..U32, fixed as the factory list grows (they followed the factory
+  ones before).
+- **SPROTT's codes** (one record, slot 2: the settings' code and each user slot's, 64 bytes each; written only when
+  one changes). Not a code (none yet, another app's, damaged): ALGORITHM's default (F39's).
 - Records under the app's `APP_ID`, through `store.c`.
 
 ## MIDI
@@ -232,7 +263,7 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 102..105 | WAVE H1..H4 | 83 | SEARCH (>= 64) |
 | 116..119 | WAVE H5..H8 | 87..90 | WAVE H9..H12 |
 | 92..95 | WAVE H13..H16 (effect depths 2..5, unused here) | | |
-| 108..112 | coefficients 1..5, 0..127 over the algorithm's range (STRANGE's A..E: −2..+2; LORENZ's RHO 1..100) | | |
+| 108..112 | coefficients 1..5, 0..127 over the algorithm's range (STRANGE's A..E: −2..+2; LORENZ's RHO 1..100; SPROTT's TYPE, AT, VALUE, DT) | | |
 
 The instrument's settings (channels, clock source, output, TRS IN, MAX VOICES) have none. CCs in are not echoed.
 Every change made on the FM-1 sends its CC with CC OUT on, the view (HOME on HOME) and the ALGORITHM knob included
@@ -248,8 +279,7 @@ test); the EDIT pages and L; SCL's scales; the LFO drift; 16 factory presets, 32
 Change; the settings record; MIDI notes out (then on SEQ; always on since 2026-12-26), CCs in and out, CLOCK OUT.
 Since: the MASTER pot, load shedding, the reverb and equal-power SPREAD, USB audio and SCREEN OUT (milestones 2, 6,
 7); the algorithm's name is STRANGE; WAVE (milestone 10); the screen reader and the synthaccess file (milestone 8);
-the classics LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, then ROSSLER and THOMAS (milestone 9, first parts). Still to
-come: the rest of 9.
+the classics LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, then ROSSLER and THOMAS, then SPROTT (milestone 9).
 
 Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
 bank's inner loop is 10 instructions a sine a sample (`fm1_alnk0_irq`: load, multiply, shift, accumulate, two adds):
@@ -290,7 +320,8 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
    MIDItoSpeech on the unit).
 9. **More algorithms:** the classics LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD (built 2026-12-26, each with its
    search, factory presets, equations spoken; heard on the unit, installed 2026-12-26), ROSSLER and THOMAS (built
-   2026-12-26, to hear on the unit); next Sprott's maps (A–P), flows (Q–X) and special cases (Y–^).
+   2026-12-26), SPROTT: his codes, maps A..J and M, flows Q, R, U, the special cases Y..^ (built 2026-12-26). To hear
+   on the unit: ROSSLER, THOMAS, SPROTT, and the CPU on the 60-coefficient codes.
 10. **Waveforms (WAVE, after Music N's GEN10)** (built 2026-12-26, decided: ARP opens it; 0..100 % each; a CC
     each; `wave.c`; to try on the unit): the bank's table becomes any sum of harmonics, so every sine of the
     cloud is the same richer partial-set.

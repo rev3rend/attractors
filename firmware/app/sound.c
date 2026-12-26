@@ -284,17 +284,23 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
     float drift = lfo * (float)prm[P_LDEPTH] * 0.01f * 0.125f;   /* 100 %: +- an eighth of the coefficient's range
                                                                  * (STRANGE's -2..+2: +-0.5, as before) */
     int16_t m[NCOEF];
+    if (sp_req) {                                /* a new SPROTT code (sprott.c sp_set_code) */
+        sp_isr = sp_next;
+        sp_req = 0;
+    }
     for (i = 0; i < NCOEF; i++)
         m[i] = coef_m[i];
     attr_coefs(algo, m, c);
     for (i = 0; i < nc; i++)
-        if (prm[P_LTARGET] == 5u || prm[P_LTARGET] == i)
+        if ((prm[P_LTARGET] == 5u || prm[P_LTARGET] == i) && attr_drifts(algo, i))
             c[i] += drift * (float)(alg(algo)->c[i].max - alg(algo)->c[i].min) / (float)alg(algo)->c[i].div;
-    attr_map(algo, c, snd.s);
-    attr_heard(algo, snd.s, u);
+    attr_map(algo, c, &sp_isr, snd.s);
+    attr_heard(algo, &sp_isr, snd.s, u);
+    if (algo == AL_SPROTT)
+        sp_widen(&sp_isr, snd.s, u);
     if (!(u[0] > -100.0f && u[0] < 100.0f && u[1] > -100.0f && u[1] < 100.0f && u[2] > -100.0f && u[2] < 100.0f)) {
         attr_start(algo, snd.s);                 /* (a runaway: start again rather than go silent) */
-        attr_heard(algo, snd.s, u);
+        attr_heard(algo, &sp_isr, snd.s, u);
     }
     hist_put(u);
     snd.steps = snd.steps + 1u;
