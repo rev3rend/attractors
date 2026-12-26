@@ -309,7 +309,7 @@ static void controls(void)
     check("PRESETS: F02 loaded, not edited", prm[P_PRESET] == 1u && coef_m[0] == -902 && !edited());
     host_turn(EN_PRESET, -2);
     host_frame();
-    check("PRESETS back past F01: the last (F33, a CLIFFORD)", prm[P_PRESET] == NFACT - 1u && prm[P_ALGO] == AL_CLIFFORD);
+    check("PRESETS back past F01: the last (F38, a THOMAS)", prm[P_PRESET] == NFACT - 1u && prm[P_ALGO] == AL_THOMAS);
     host_turn(EN_PRESET, 1);
     host_frame();
     check("... and on, round to F01 (STRANGE)", prm[P_PRESET] == 0u && prm[P_ALGO] == AL_STRANGE);
@@ -320,7 +320,7 @@ static void controls(void)
     {
         uint32_t pkt, got = 0;
         while (host_midi_out(&pkt))
-            got |= ((pkt >> 8) & 0xF0u) == 0xB0u && ((pkt >> 16) & 0x7Fu) == 81u && ((pkt >> 24) & 0x7Fu) == 25u;
+            got |= ((pkt >> 8) & 0xF0u) == 0xB0u && ((pkt >> 16) & 0x7Fu) == 81u && ((pkt >> 24) & 0x7Fu) == 18u;   /* (1 of 0..7) */
         check("ALGORITHM: LOGISTIC, R at its default 3.700, no preset, the name shown, CC 81 sent",
               prm[P_ALGO] == AL_LOGISTIC && coef_m[0] == 3700 && coef_m[1] == 0 && prm[P_PRESET] == PRE_NONE &&
               msg_on() && !strcmp(ui.msg, "LOGISTIC") && got);
@@ -833,6 +833,21 @@ static void sound(void)
     render(256);
     host_frame();
     check("CC 15: RANGE; CC 64: HOLD; Program Change 2: F03", prm[P_HOLD] == 1u && prm[P_PRESET] == 2u);
+    host_midi(0xC0, NFACT, 0);                   /* past the factory list, below the user slots: nothing */
+    render(256);
+    host_frame();
+    check("Program Change 38 (no preset there): F03 kept", prm[P_PRESET] == 2u);
+    preset_from_fact(&users.p[0], 5);
+    harm_sine(users.harm[0]);
+    users.used[0] = 1;
+    host_midi(0xC0, 96, 0);                      /* the user slots: 96.., however many factory ones */
+    render(256);
+    host_frame();
+    check("Program Change 96: U01", prm[P_PRESET] == PRE_USER);
+    users.used[0] = 0;
+    host_midi(0xC0, 2, 0);
+    render(256);
+    host_frame();
     host_midi(0xB0, 15, 127);
     render(256);
     host_frame();
@@ -1752,6 +1767,9 @@ static uint32_t period_of(uint32_t algo, const int16_t *m)   /* distinct x value
     return n;
 }
 
+static const char *const ALGO_SHOT[ALGO_MAX + 1u] = {"strange", "logistic", "henon", "lorenz", "dejong", "clifford",
+                                                     "rossler", "thomas"};
+
 static void algos(void)
 {
     uint32_t f, a, i, bad = 0, chaotic = 0;
@@ -1783,7 +1801,7 @@ static void algos(void)
     }
     printf("  (%u of %u factory presets chaotic, the rest periodic on purpose)\n", chaotic, NFACT);
     check("every factory preset: bounded, spreading, sounding, its trail in its window, a sine an axis", bad == 0u);
-    check("... 30 chaotic, 3 periodic (LOGISTIC's 4 and 3, HENON's 7)", chaotic == NFACT - 3u);
+    check("... 35 chaotic, 3 periodic (LOGISTIC's 4 and 3, HENON's 7)", chaotic == NFACT - 3u);
     {
         psound_t p;
         uint32_t p17, p18, p24;
@@ -1841,26 +1859,28 @@ static void algos(void)
         check("SPREAD: LOGISTIC (1D) in the middle; HENON (2D): both sides, x and y apart", same && l2 > 1e6 && r2 > 1e6);
         fm1_in.notes = 0;
     }
-    /* SEARCH for each algorithm: finds one (LORENZ: DT kept) */
+    /* SEARCH for each algorithm: finds one (a flow: its DT kept) */
     for (a = 0, bad = 0; a <= ALGO_MAX; a++) {
         int16_t now[NCOEF] = {0}, out[NCOEF];
         uint32_t tries = 0;
         int got = 0;
         for (i = 0; i < attr_ncoef(a); i++)
             now[i] = ALG[a].c[i].def;
-        now[3] = a == AL_LORENZ ? 7 : now[3];
+        if (ALG[a].flow)
+            now[ALG[a].flow - 1u] = (int16_t)(ALG[a].c[ALG[a].flow - 1u].min + 7);
         while (tries++ < SEARCH_TRIES && !got)
             got = attr_search_try(a, now, out);
         printf("  (SEARCH %s: %s in %u)\n", ALGO_N[a], got ? "found" : "NONE", tries);
-        if (!got || (a == AL_LORENZ && out[3] != 7))
+        if (!got || (ALG[a].flow && out[ALG[a].flow - 1u] != now[ALG[a].flow - 1u]))
             bad++;
     }
-    check("SEARCH: finds one for every algorithm (LORENZ keeps its DT)", bad == 0u);
+    check("SEARCH: finds one for every algorithm (a flow keeps its DT)", bad == 0u);
     {   /* a flow glides, a map jumps: the largest move a step, in the window */
-        float dmax[2] = {0, 0};
-        for (a = 0; a < 2u; a++) {
+        float dmax[4] = {0, 0, 0, 0};
+        for (a = 0; a < 4u; a++) {
+            static const uint8_t F[4] = {20, 24, 33, 36};   /* F21 HENON, F25 LORENZ, F34 ROSSLER, F37 THOMAS */
             quiet();
-            preset_apply(a ? 24u : 20u);         /* F25 LORENZ, F21 HENON */
+            preset_apply(F[a]);
             fm1_in.notes = 1u << 12;
             render(FS / 2u);
             for (i = 1; i < 32u; i++) {
@@ -1869,8 +1889,11 @@ static void algos(void)
                 dmax[a] = d > dmax[a] ? d : dmax[a];
             }
         }
-        printf("  (the largest move a step in x: HENON %.2f, LORENZ %.3f of the window's 4)\n", dmax[0], dmax[1]);
-        check("LORENZ glides (a step < 0.25 of the window's 4), HENON jumps (> 1)", dmax[1] < 0.25f && dmax[0] > 1.0f);
+        printf("  (the largest move a step in x: HENON %.2f, LORENZ %.3f, ROSSLER %.3f, THOMAS %.3f of the window's "
+               "4)\n", dmax[0], dmax[1], dmax[2], dmax[3]);
+        check("the flows glide (a step < 0.25 of the window's 4, but moving), HENON jumps (> 1)",
+              dmax[1] < 0.25f && dmax[2] < 0.25f && dmax[3] < 0.25f && dmax[2] > 0.001f && dmax[3] > 0.001f &&
+              dmax[0] > 1.0f);
         fm1_in.notes = 0;
     }
     /* the knobs and the CCs, in each coefficient's range; stored past STRANGE's -2..+2 */
@@ -1933,8 +1956,7 @@ static void algos(void)
         fm1_in.notes = 0;
     }
     {   /* HOME for a factory preset of each (build/shots/home_<algo>.png): the trail as it plays, XY for the 2D ones */
-        static const uint8_t F[6] = {0, 19, 20, 24, 27, 30};
-        static const char *const NM[6] = {"strange", "logistic", "henon", "lorenz", "dejong", "clifford"};
+        static const uint8_t F[8] = {0, 19, 20, 24, 27, 30, 33, 36};
         char path[64];
         for (a = 0; a <= ALGO_MAX; a++) {
             quiet();
@@ -1948,7 +1970,7 @@ static void algos(void)
             }
             app_redraw = 1;
             host_frame();
-            snprintf(path, sizeof path, "build/shots/home_%s.png", NM[a]);
+            snprintf(path, sizeof path, "build/shots/home_%s.png", ALGO_SHOT[a]);
             host_png(path);
             fm1_in.notes = 0;
         }
@@ -1957,7 +1979,6 @@ static void algos(void)
     /* the screens for every algorithm at its widest coefficients: nothing cut; EDIT 2's equations */
     host_clipped = 0;
     for (a = 0; a <= ALGO_MAX; a++) {
-        static const char *const NM[6] = {"strange", "logistic", "henon", "lorenz", "dejong", "clifford"};
         uint32_t p2;
         char path[64];
         algo_set(a, 0);
@@ -1970,14 +1991,14 @@ static void algos(void)
             app_redraw = 1;
             host_frame();
             if (p2 == 2) {
-                snprintf(path, sizeof path, "build/shots/edit2_%s.png", NM[a]);
+                snprintf(path, sizeof path, "build/shots/edit2_%s.png", ALGO_SHOT[a]);
                 host_png(path);
             }
         }
         page_to(PG_EDIT);
         app_redraw = 1;
         host_frame();
-        snprintf(path, sizeof path, "build/shots/edit_%s.png", NM[a]);
+        snprintf(path, sizeof path, "build/shots/edit_%s.png", ALGO_SHOT[a]);
         host_png(path);
     }
     printf("  (layout: %u cut)\n", host_clipped);
@@ -2000,8 +2021,17 @@ static void algos(void)
                         "0.010") != 0);
         d[0] = 0;
         spk(d, sizeof d, "HENON");
-        check("... HENON said as a name, DE JONG as words", !strcmp(d, "Henon") &&
-              (d[0] = 0, spk(d, sizeof d, "DE JONG"), !strcmp(d, "de jong")));
+        check("... HENON and ROSSLER said as names, DE JONG as words", !strcmp(d, "Henon") &&
+              (d[0] = 0, spk(d, sizeof d, "DE JONG"), !strcmp(d, "de jong")) &&
+              (d[0] = 0, spk(d, sizeof d, "ROSSLER"), !strcmp(d, "Rossler")));
+        for (a = 0, bad = 0; a <= ALGO_MAX; a++)
+            bad += !SPK_EQ[a] || !ALG[a].eq[0];
+        algo_set(AL_THOMAS, 0);
+        ui.page = PG_EDIT2;
+        d[0] = 0;
+        spk_page(d, sizeof d);
+        check("... every algorithm's equations, shown and spoken; THOMAS's: sine of Y, minus B times X",
+              bad == 0u && strstr(d, "X changes by sine of Y, minus B times X") != 0);
     }
     algo_set(AL_STRANGE, 0);
     preset_apply(0);

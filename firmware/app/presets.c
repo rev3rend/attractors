@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* Presets (docs/SPEC.md "What is stored"): a sound is the algorithm, its coefficients and the sound's own settings
- * (prm[0 .. NSND), params.c). 33 factory presets in flash: F01..F16 STRANGE attractors found by
+ * (prm[0 .. NSND), params.c). 38 factory presets in flash: F01..F16 STRANGE attractors found by
  * tools/find_strange.py (seed 1993), then F17.. two to four for each later algorithm (their classic settings and a few
  * measured for this: docs/SPEC.md), each with a few settings; 32 user slots in one store record (slot 1).
- * PRESETS browses F01..F33 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
+ * PRESETS browses F01..F38 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
  * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record).
  * A sound includes WAVE's 16 harmonics (prm[P_H1 ..]): the factory presets are sines; a user slot keeps its own in
  * users.harm[] (a record from before them loads as sines). */
-#define NFACT 33u
+#define NFACT 38u
+#define PC_USER 96u              /* Program Change 96..127: the user slots (0..95: the factory ones), fixed as the
+                                 * factory list grows */
 #define NUSER 32u
 #define PRE_SLOT 1u              /* the store slot of the user presets (data.c: 0, the settings) */
 #define PRE_NONE 255u
@@ -82,6 +84,13 @@ static const fact_t FACT[NFACT] = {
     {{-1400, 1600, 1000, 700}, 80, 48, 16, 50, 0, 0, 0, AL_CLIFFORD},
     {{1700, 1700, 600, 1200}, 60, 36, 24, 60, 30, 1, 6, AL_CLIFFORD},   /* whole tone, gliding */
     {{-1800, -2000, -500, -900}, 90, 60, 40, 75, 0, 0, 0, AL_CLIFFORD},
+    /* ROSSLER (A, B, C, DT): the classic 0.2 / 0.2 / 5.7, a wilder C 9, the wide funnel 0.1 / 0.1 / 14 slower;
+     * THOMAS (B, DT): near the edge of chaos (0.18), the slow wander between cells (0.07) */
+    {{200, 200, 570, 50}, 80, 36, 16, 50, 0, 0, 0, AL_ROSSLER},
+    {{200, 200, 900, 40}, 90, 48, 24, 60, 0, 0, 0, AL_ROSSLER},
+    {{100, 100, 1400, 30}, 70, 60, 32, 70, 10, 1, 2, AL_ROSSLER},       /* minor */
+    {{180, 200}, 80, 36, 16, 50, 0, 0, 0, AL_THOMAS},
+    {{70, 300}, 95, 60, 32, 75, 0, 1, 4, AL_THOMAS},                     /* pentatonic */
 };
 
 static void harm_sine(uint8_t *h)                /* WAVE's default: the fundamental alone */

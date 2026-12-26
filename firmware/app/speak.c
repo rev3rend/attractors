@@ -31,7 +31,7 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"1/8.", "dotted eighth notes"}, {"1/16.", "dotted sixteenth notes"}, {"1/4T", "quarter note triplets"},
     {"1/8T", "eighth note triplets"}, {"1/16T", "sixteenth note triplets"}, {"1/32T", "thirty second note triplets"},
     {"...", "measuring"},          {"DT", "time step"},           {"HENON", "Henon"},
-    {"DE", "de"},
+    {"DE", "de"},                  {"ROSSLER", "Rossler"},        {"THOMAS", "Thomas"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 #define SPK_D (SR_MAX * 4u)      /* a readout: four SAYs at most (sr_say_long: the first and three more) */
@@ -238,6 +238,10 @@ static const char *const SPK_EQ[NALGO] = {      /* the equations EDIT 2 shows (a
                   "D times Y.",
     [AL_CLIFFORD] = "X equals sine of A times Y, plus C times cosine of A times X. Y equals sine of B times X, plus D "
                     "times cosine of B times Y.",
+    [AL_ROSSLER] = "a flow. X changes by minus Y minus Z. Y changes by X plus A times Y. Z changes by B plus Z times X "
+                   "minus C. Each step moves it by the time step.",
+    [AL_THOMAS] = "a flow. X changes by sine of Y, minus B times X. Y changes by sine of Z, minus B times Y. Z changes by "
+                  "sine of X, minus B times Z. Each step moves it by the time step.",
 };
 
 static void spk_page(char *d, unsigned max)      /* "envelope page. attack 25 milliseconds, ..." */

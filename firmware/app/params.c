@@ -61,8 +61,9 @@ static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
-static const char *const ALGO_N[6] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD"};
-#define ALGO_MAX 5u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
+static const char *const ALGO_N[8] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD", "ROSSLER",
+                                      "THOMAS"};
+#define ALGO_MAX 7u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
 static uint32_t attr_ncoef(uint32_t algo);       /* (attr.c: the algorithm's coefficients and their names) */
 static const char *attr_coef_name(uint32_t algo, uint32_t i);
 

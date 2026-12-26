@@ -745,7 +745,7 @@ static void midi_up_frame(void)                  /* what the ISR passed up: CCs,
             if (prm[P_CLKSRC])
                 set_flag(P_RUN, 0, 0);
         } else if (st == 0xC0u) {
-            load_preset(d1 < NFACT ? d1 : d1 < NFACT + NUSER ? PRE_USER + d1 - NFACT : 0xFFFFu);
+            load_preset(d1 < NFACT ? d1 : d1 >= PC_USER && d1 < PC_USER + NUSER ? PRE_USER + d1 - PC_USER : 0xFFFFu);
         } else if (st == 0xB0u) {
             if (d1 == CC_HOLD)
                 set_flag(P_HOLD, d2 >= 64u, 0);

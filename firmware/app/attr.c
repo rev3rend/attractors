@@ -10,13 +10,18 @@
  *             one midpoint step of DT a step, so the pitches glide along a curve instead of jumping
  *   DE JONG   x' = sin(A y) - cos(B x), y' = sin(C x) - cos(D y), 2D (Peter de Jong)
  *   CLIFFORD  x' = sin(A y) + C cos(A x), y' = sin(B x) + D cos(B y), 2D (Clifford Pickover)
+ *   ROSSLER   dx = -y - z, dy = x + A y, dz = B + z (x - C), a 3D flow (Rossler 1976; Sprott ch. 4): a spiral that
+ *             now and then flings z up and folds back
+ *   THOMAS    dx = sin y - B x, dy = sin z - B y, dz = sin x - B z, a 3D flow (Rene Thomas 1999): chaos from about
+ *             B 0.21 down, a slow wander through a lattice of cells as B nears 0
+ * The flows (LORENZ, ROSSLER, THOMAS) take one midpoint step of their DT a step.
  * Each has its coefficients (names, ranges, a knob's step, SEARCH's range), its axes (the sines a state sounds: 1..3),
  * a start (LOGISTIC's 0 and LORENZ's origin are fixed points) and the window it is heard in: each axis scaled so that
  * window is -2..+2, the patch's [scale -2. 2. 40 100], before the pitch, the trail and VELOCITY FROM Y see it.
  * Floats on the FPU (FM1_FPU: every helper marked; platform.h). The ISR steps the attractor (sound.c, a few hundred
  * times a second at most, never per sample); the main loop runs SEARCH and the Lyapunov estimate on its own state,
  * one candidate a frame, so neither waits for the other. */
-enum { AL_STRANGE, AL_LOGISTIC, AL_HENON, AL_LORENZ, AL_DEJONG, AL_CLIFFORD, NALGO };
+enum { AL_STRANGE, AL_LOGISTIC, AL_HENON, AL_LORENZ, AL_DEJONG, AL_CLIFFORD, AL_ROSSLER, AL_THOMAS, NALGO };
 
 /* the coefficients, in 1/div of their unit (thousandths, LORENZ's in hundredths): the main loop writes them (a knob, a
  * preset, SEARCH), the ISR reads them once a step (an aligned 16-bit store is never torn; a step that sees a
@@ -28,16 +33,18 @@ typedef struct {
     int16_t min, max, def;       /* in 1/div */
     uint16_t div;                /* 1000: thousandths, shown with 3 decimals; 100: hundredths, 2 */
     int16_t step;                /* a knob's detent, in 1/div */
-    int16_t slo, shi;            /* SEARCH's range (slo == shi: SEARCH keeps the value, LORENZ's DT) */
+    int16_t slo, shi;            /* SEARCH's range (slo == shi: SEARCH keeps the value, a flow's DT) */
 } coef_t;
 
 typedef struct {
-    uint8_t ncoef, nax, flow;    /* coefficients; axes (sines a state); a flow (LORENZ: its L at DT 0.01) */
-    int16_t ly_min;              /* SEARCH: chaotic enough, thousandths of a bit a step */
+    uint8_t ncoef, nax, flow;    /* coefficients; axes (sines a state); a flow: 1 + the index of its DT */
+    int16_t ly_min;              /* SEARCH: chaotic enough, thousandths of a bit a step (a flow: a step of ly_dt) */
     float s0[3];                 /* the start */
     float mid[3], half[3];       /* the window heard: (v - mid) / half x 2 */
     coef_t c[5];
     const char *eq[3];           /* EDIT 2 */
+    float ly_dt;                 /* a flow: the DT its L is measured at, whatever the knob says (the same curve, so
+                                  * the same chaos): LY_N steps of it cover several turns */
 } algo_t;
 
 static const algo_t ALG[NALGO] = {
@@ -52,10 +59,10 @@ static const algo_t ALG[NALGO] = {
     [AL_HENON] = {2, 2, 0, 50, {0, 0, 0}, {0, 0, 0}, {1.4f, 0.42f, 1.0f},
         {{"A", 0, 1500, 1400, 1000, 5, 900, 1450}, {"B", -500, 500, 300, 1000, 5, -350, 400}},
         {"X = 1 - A*X*X + Y", "Y = B*X", 0}},
-    [AL_LORENZ] = {4, 3, 1, 3, {-8.0f, 8.0f, 27.0f}, {0, 0, 25.0f}, {20.0f, 25.0f, 23.0f},   /* (a start on the wings) */
+    [AL_LORENZ] = {4, 3, 4, 3, {-8.0f, 8.0f, 27.0f}, {0, 0, 25.0f}, {20.0f, 25.0f, 23.0f},   /* (a start on the wings) */
         {{"SIGMA", 100, 3000, 1000, 100, 10, 600, 1600}, {"RHO", 100, 10000, 2800, 100, 10, 2400, 6000},
          {"BETA", 10, 1000, 267, 100, 1, 150, 400}, {"DT", 1, 30, 10, 1000, 1, 0, 0}},
-        {"DX/DT = SIGMA*(Y - X)", "DY/DT = X*(RHO - Z) - Y", "DZ/DT = X*Y - BETA*Z"}},
+        {"DX/DT = SIGMA*(Y - X)", "DY/DT = X*(RHO - Z) - Y", "DZ/DT = X*Y - BETA*Z"}, 0.01f},
     [AL_DEJONG] = {4, 2, 0, 50, {0, 0, 0}, {0, 0, 0}, {2.0f, 2.0f, 1.0f},
         {{"A", -3000, 3000, 1400, 1000, 10, -3000, 3000}, {"B", -3000, 3000, -2300, 1000, 10, -3000, 3000},
          {"C", -3000, 3000, 2400, 1000, 10, -3000, 3000}, {"D", -3000, 3000, -2100, 1000, 10, -3000, 3000}},
@@ -64,6 +71,14 @@ static const algo_t ALG[NALGO] = {
         {{"A", -3000, 3000, -1400, 1000, 10, -3000, 3000}, {"B", -3000, 3000, 1600, 1000, 10, -3000, 3000},
          {"C", -2000, 2000, 1000, 1000, 10, -1500, 1500}, {"D", -2000, 2000, 700, 1000, 10, -1500, 1500}},
         {"X = SIN(A*Y) + C*COS(A*X)", "Y = SIN(B*X) + D*COS(B*Y)", 0}},
+    /* (z rests near 0 and spikes to ~20..60 now and then: its window is wide; a start on the attractor) */
+    [AL_ROSSLER] = {4, 3, 4, 3, {10.26f, -5.23f, 0.77f}, {1.0f, -2.0f, 10.0f}, {12.0f, 12.0f, 20.0f},
+        {{"A", 0, 500, 200, 1000, 5, 100, 380}, {"B", 0, 1000, 200, 1000, 5, 100, 400},
+         {"C", 100, 2000, 570, 100, 10, 400, 1400}, {"DT", 5, 100, 50, 1000, 1, 0, 0}},
+        {"DX/DT = -Y - Z", "DY/DT = X + A*Y", "DZ/DT = B + Z*(X - C)"}, 0.05f},
+    [AL_THOMAS] = {2, 3, 2, 3, {2.45f, 0.11f, 3.73f}, {0, 0, 0}, {5.0f, 5.0f, 5.0f},
+        {{"B", 0, 400, 180, 1000, 1, 80, 210}, {"DT", 20, 600, 200, 1000, 5, 0, 0}},
+        {"DX/DT = SIN(Y) - B*X", "DY/DT = SIN(Z) - B*Y", "DZ/DT = SIN(X) - B*Z"}, 0.1f},
 };
 
 static const algo_t *alg(uint32_t algo) { return &ALG[algo < NALGO ? algo : 0]; }
@@ -198,17 +213,41 @@ static void attr_start(uint32_t algo, float *s)  /* the state a restart begins a
     s[3] = 0.0f;
 }
 
-static FM1_FPU void lorenz_d(const float *c, float x, float y, float z, float *d)
+static FM1_FPU void flow_d(uint32_t algo, const float *c, float x, float y, float z, float *d)   /* a flow's rates */
 {
-    d[0] = c[0] * (y - x);
-    d[1] = x * (c[1] - z) - y;
-    d[2] = x * y - c[2] * z;
+    switch (algo) {
+    case AL_ROSSLER:
+        d[0] = -y - z;
+        d[1] = x + c[0] * y;
+        d[2] = c[1] + z * (x - c[2]);
+        break;
+    case AL_THOMAS:
+        d[0] = f_sin(y) - c[0] * x;
+        d[1] = f_sin(z) - c[0] * y;
+        d[2] = f_sin(x) - c[0] * z;
+        break;
+    default:                                     /* AL_LORENZ */
+        d[0] = c[0] * (y - x);
+        d[1] = x * (c[1] - z) - y;
+        d[2] = x * y - c[2] * z;
+    }
 }
 
 /* one step of algorithm algo with coefficients c (the map's units): s (x, y, z, w) in place */
 static FM1_FPU void attr_map(uint32_t algo, const float *c, float *s)
 {
     float x = s[0], y = s[1], z = s[2];
+    if (alg(algo)->flow) {                       /* a midpoint (RK2) step of DT */
+        float d[3], h = c[alg(algo)->flow - 1u];
+        h = h > 0.0005f ? h : 0.0005f;
+        flow_d(algo, c, x, y, z, d);
+        flow_d(algo, c, x + 0.5f * h * d[0], y + 0.5f * h * d[1], z + 0.5f * h * d[2], d);
+        s[0] = x + h * d[0];
+        s[1] = y + h * d[1];
+        s[2] = z + h * d[2];
+        s[3] = 0.0f;
+        return;
+    }
     switch (algo) {
     case AL_LOGISTIC: {
         float r = c[0] < 4.0f ? c[0] : 4.0f;     /* (above 4 it leaves 0..1 and runs away) */
@@ -222,15 +261,6 @@ static FM1_FPU void attr_map(uint32_t algo, const float *c, float *s)
         s[1] = c[1] * x;
         s[2] = 0.0f;
         break;
-    case AL_LORENZ: {                            /* a midpoint (RK2) step of DT */
-        float d[3], h = c[3] > 0.0005f ? c[3] : 0.0005f;
-        lorenz_d(c, x, y, z, d);
-        lorenz_d(c, x + 0.5f * h * d[0], y + 0.5f * h * d[1], z + 0.5f * h * d[2], d);
-        s[0] = x + h * d[0];
-        s[1] = y + h * d[1];
-        s[2] = z + h * d[2];
-        break;
-    }
     case AL_DEJONG:
         s[0] = f_sin(c[0] * y) - f_cos(c[1] * x);
         s[1] = f_sin(c[2] * x) - f_cos(c[3] * y);
@@ -297,8 +327,7 @@ static FM1_FPU int32_t attr_lyap(uint32_t algo, const float *c0, int *spread_ok)
     for (i = 0; i < NCOEF; i++)
         c[i] = c0[i];
     if (alg(algo)->flow)
-        c[3] = 0.01f;                            /* (a flow: measured at DT 0.01, whatever the knob says: the same
-                                                  * curve, so the same chaos; L in bits a 0.01) */
+        c[alg(algo)->flow - 1u] = alg(algo)->ly_dt;   /* (L in bits a step of ly_dt) */
     attr_start(algo, s);
     for (i = 0; i < LY_SKIP; i++)
         attr_map(algo, c, s);
