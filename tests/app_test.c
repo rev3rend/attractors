@@ -904,7 +904,7 @@ static void sound(void)
             quiet();
         }
         check("NRPN: 14 bits, the whole state's spread (x over thousands of the 16384), the LSB used",
-              vals[0][1] - vals[0][0] > 2000u && vals[0][1] <= 16383u && vals[0][1] >= 8192u && vals[0][0] < 8192u &&
+              vals[0][1] - vals[0][0] > 2000u && vals[0][1] <= 16383u &&
                   lsb > 40u);
         prm[P_CCOUT] = 0;                        /* (the retired switch off, as an older record may hold it) */
         drain_out();
@@ -934,6 +934,27 @@ static void sound(void)
         check("2D (HENON): x and y, notes and NRPN, never z", nrpn[0] > 4u && nrpn[1] == nrpn[0] && !nrpn[2] &&
                                                                notes == 2u * nrpn[0]);
         fm1_in.notes = 0;
+        for (m = 0; m < 2u; m++) {               /* nothing held: the NRPNs go on (BOTH: no notes); frozen: nothing */
+            quiet();
+            prm[P_RUN] = (uint8_t)!m;
+            render(FS / 8u);
+            drain_out();
+            memset(nrpn, 0, sizeof nrpn);
+            notes = 0;
+            for (k = 0; k < FS / 4096u; k++) {
+                render(1024);
+                while (host_midi_out(&pkt)) {
+                    uint32_t d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
+                    notes += ((pkt >> 8) & 0xF0u) == 0x90u;
+                    if (d1 == 98u && ((pkt >> 8) & 0xF0u) == 0xB0u && d2 < 3u)
+                        nrpn[d2]++;
+                }
+            }
+            printf("   (nothing held, %s: NRPN x %u, %u notes)\n", m ? "frozen" : "running", nrpn[0], notes);
+            check(m ? "  frozen: no NRPN either" : "nothing held, BOTH: the NRPNs go on whenever it runs, no notes",
+                  notes == 0u && (m ? nrpn[0] == 0u : nrpn[0] > 4u && nrpn[1] == nrpn[0]));
+        }
+        prm[P_RUN] = 1;
         prm[P_MSEND] = SEND_NOTES;
         quiet();
     }

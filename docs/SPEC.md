@@ -186,8 +186,9 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   (sample-accurate), the heavy math outside the per-sample loop.
 - **Clock:** INTERNAL (TEMPO), EXTERNAL (MIDI clock in, USB or TRS; waits for it), AUTO (default: follows a clock while
   it comes, internal 0.5 s after it stops), as Blue Vocoder.
-- **The positions out, always** (2026-12-26; before, SEQ switched them): while the sound's gate is open (a key held,
-  or HOLD), every NOTE DIV steps, every axis the algorithm has (1D: x; 2D: x, y; 3D, and SPROTT's 4D: x, y, z), as
+- **The positions out, always** (2026-12-26; before, SEQ switched them): every NOTE DIV steps, the NRPNs whenever
+  the attractor runs (not when frozen), the notes only while the sound's gate is open (a key held, or HOLD); every
+  axis the algorithm has (1D: x; 2D: x, y; 3D, and SPROTT's 4D: x, y, z), as
   SEND says: **NOTES** (default) x as a note on OUT CH, y and z on the next channels (always on semitones, the scale
   when QUANTIZE is on); **NRPN** each axis as a 14-bit NRPN on OUT CH, the raw position at full resolution: CC 99 0
   once, then per axis CC 98 (0 x, 1 y, 2 z), CC 6 (MSB), CC 38 (LSB), the window heard (−2..+2) onto 0..16383, 8192
