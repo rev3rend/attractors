@@ -1,23 +1,116 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The attractors (docs/SPEC.md "Sound"): the maps themselves, their coefficients, the history the screen draws, and
- * SEARCH. v0.1 has one algorithm, STRANGE, the author's strange.js (../sources/algocomp/strange.js):
- *     X' = sin(A y) - z cos(B x)     Y' = z sin(C x) - cos(D y)     Z' = E sin(x)
- * with A..E in -2..+2 and the state starting at (0, 0, 0); the book's systems (Sprott, Appendix E: maps A-P, flows
- * Q-X, the special cases) come as further AL_* ids (append only: stored in presets and settings).
+/* The attractors (docs/SPEC.md "Sound"): the maps and flows themselves, their coefficients, the history the screen
+ * draws, and SEARCH. The algorithms (AL_*: append only, the ids are stored in presets and settings):
+ *   STRANGE   the author's strange.js (../sources/algocomp/strange.js), 3D map:
+ *             X' = sin(A y) - z cos(B x)     Y' = z sin(C x) - cos(D y)     Z' = E sin(x)
+ *   LOGISTIC  x' = R x (1 - x), 1D (Sprott ch. 1; May 1976): the period doublings to chaos as R rises
+ *   HENON     x' = 1 - A x^2 + y, y' = B x, 2D (Henon 1976; Sprott ch. 2)
+ *   LORENZ    dx = SIGMA (y - x), dy = x (RHO - z) - y, dz = x y - BETA z, a 3D flow (Lorenz 1963; Sprott ch. 4):
+ *             one midpoint step of DT a step, so the pitches glide along a curve instead of jumping
+ *   DE JONG   x' = sin(A y) - cos(B x), y' = sin(C x) - cos(D y), 2D (Peter de Jong)
+ *   CLIFFORD  x' = sin(A y) + C cos(A x), y' = sin(B x) + D cos(B y), 2D (Clifford Pickover)
+ * Each has its coefficients (names, ranges, a knob's step, SEARCH's range), its axes (the sines a state sounds: 1..3),
+ * a start (LOGISTIC's 0 and LORENZ's origin are fixed points) and the window it is heard in: each axis scaled so that
+ * window is -2..+2, the patch's [scale -2. 2. 40 100], before the pitch, the trail and VELOCITY FROM Y see it.
  * Floats on the FPU (FM1_FPU: every helper marked; platform.h). The ISR steps the attractor (sound.c, a few hundred
  * times a second at most, never per sample); the main loop runs SEARCH and the Lyapunov estimate on its own state,
  * one candidate a frame, so neither waits for the other. */
-enum { AL_STRANGE };
+enum { AL_STRANGE, AL_LOGISTIC, AL_HENON, AL_LORENZ, AL_DEJONG, AL_CLIFFORD, NALGO };
 
-/* the coefficients, in thousandths: the main loop writes them (a knob, a preset, SEARCH), the ISR reads them once
- * a step (an aligned 16-bit store is never torn; a step that sees a half-updated set is one odd step of a chaotic
- * orbit, inaudible) */
+/* the coefficients, in 1/div of their unit (thousandths, LORENZ's in hundredths): the main loop writes them (a knob, a
+ * preset, SEARCH), the ISR reads them once a step (an aligned 16-bit store is never torn; a step that sees a
+ * half-updated set is one odd step of a chaotic orbit, inaudible) */
 static volatile int16_t coef_m[NCOEF];
 
-static uint32_t attr_ncoef(uint32_t algo) { return algo == AL_STRANGE ? 5u : 0u; }
-static uint32_t attr_axes(uint32_t algo) { return algo == AL_STRANGE ? 3u : 3u; }
-static const char *const STRANGE_EQ[3] = {"X = SIN(A*Y) - Z*COS(B*X)", "Y = Z*SIN(C*X) - COS(D*Y)", "Z = E*SIN(X)"};
+typedef struct {
+    const char *name;            /* EDIT's label */
+    int16_t min, max, def;       /* in 1/div */
+    uint16_t div;                /* 1000: thousandths, shown with 3 decimals; 100: hundredths, 2 */
+    int16_t step;                /* a knob's detent, in 1/div */
+    int16_t slo, shi;            /* SEARCH's range (slo == shi: SEARCH keeps the value, LORENZ's DT) */
+} coef_t;
+
+typedef struct {
+    uint8_t ncoef, nax, flow;    /* coefficients; axes (sines a state); a flow (LORENZ: its L at DT 0.01) */
+    int16_t ly_min;              /* SEARCH: chaotic enough, thousandths of a bit a step */
+    float s0[3];                 /* the start */
+    float mid[3], half[3];       /* the window heard: (v - mid) / half x 2 */
+    coef_t c[5];
+    const char *eq[3];           /* EDIT 2 */
+} algo_t;
+
+static const algo_t ALG[NALGO] = {
+    [AL_STRANGE] = {5, 3, 0, 50, {0, 0, 0}, {0, 0, 0}, {2.0f, 2.0f, 2.0f},
+        {{"A", -2000, 2000, -894, 1000, 10, -2000, 2000}, {"B", -2000, 2000, 1698, 1000, 10, -2000, 2000},
+         {"C", -2000, 2000, 631, 1000, 10, -2000, 2000}, {"D", -2000, 2000, -1969, 1000, 10, -2000, 2000},
+         {"E", -2000, 2000, 1045, 1000, 10, -2000, 2000}},
+        {"X = SIN(A*Y) - Z*COS(B*X)", "Y = Z*SIN(C*X) - COS(D*Y)", "Z = E*SIN(X)"}},
+    [AL_LOGISTIC] = {1, 1, 0, 50, {0.2f, 0.2f, 0}, {0.5f, 0.5f, 0}, {0.5f, 0.5f, 1.0f},
+        {{"R", 2800, 4000, 3700, 1000, 5, 3570, 4000}},
+        {"X = R*X*(1 - X)", "(THE VIEW: Y IS THE X BEFORE)", 0}},
+    [AL_HENON] = {2, 2, 0, 50, {0, 0, 0}, {0, 0, 0}, {1.4f, 0.42f, 1.0f},
+        {{"A", 0, 1500, 1400, 1000, 5, 900, 1450}, {"B", -500, 500, 300, 1000, 5, -350, 400}},
+        {"X = 1 - A*X*X + Y", "Y = B*X", 0}},
+    [AL_LORENZ] = {4, 3, 1, 3, {-8.0f, 8.0f, 27.0f}, {0, 0, 25.0f}, {20.0f, 25.0f, 23.0f},   /* (a start on the wings) */
+        {{"SIGMA", 100, 3000, 1000, 100, 10, 600, 1600}, {"RHO", 100, 10000, 2800, 100, 10, 2400, 6000},
+         {"BETA", 10, 1000, 267, 100, 1, 150, 400}, {"DT", 1, 30, 10, 1000, 1, 0, 0}},
+        {"DX/DT = SIGMA*(Y - X)", "DY/DT = X*(RHO - Z) - Y", "DZ/DT = X*Y - BETA*Z"}},
+    [AL_DEJONG] = {4, 2, 0, 50, {0, 0, 0}, {0, 0, 0}, {2.0f, 2.0f, 1.0f},
+        {{"A", -3000, 3000, 1400, 1000, 10, -3000, 3000}, {"B", -3000, 3000, -2300, 1000, 10, -3000, 3000},
+         {"C", -3000, 3000, 2400, 1000, 10, -3000, 3000}, {"D", -3000, 3000, -2100, 1000, 10, -3000, 3000}},
+        {"X = SIN(A*Y) - COS(B*X)", "Y = SIN(C*X) - COS(D*Y)", 0}},
+    [AL_CLIFFORD] = {4, 2, 0, 50, {0, 0, 0}, {0, 0, 0}, {2.0f, 2.0f, 1.0f},
+        {{"A", -3000, 3000, -1400, 1000, 10, -3000, 3000}, {"B", -3000, 3000, 1600, 1000, 10, -3000, 3000},
+         {"C", -2000, 2000, 1000, 1000, 10, -1500, 1500}, {"D", -2000, 2000, 700, 1000, 10, -1500, 1500}},
+        {"X = SIN(A*Y) + C*COS(A*X)", "Y = SIN(B*X) + D*COS(B*Y)", 0}},
+};
+
+static const algo_t *alg(uint32_t algo) { return &ALG[algo < NALGO ? algo : 0]; }
+static uint32_t attr_ncoef(uint32_t algo) { return alg(algo)->ncoef; }
+static uint32_t attr_axes(uint32_t algo) { return alg(algo)->nax; }
+static const char *attr_coef_name(uint32_t algo, uint32_t i)   /* (one it lacks: "-", never a null) */
+{
+    return i < attr_ncoef(algo) ? alg(algo)->c[i].name : "-";
+}
+
+static int16_t coef_clamp(uint32_t algo, uint32_t i, int32_t v)   /* within the coefficient's range; unused: 0 */
+{
+    const coef_t *c = &alg(algo)->c[i < 5u ? i : 0];
+    if (i >= attr_ncoef(algo))
+        return 0;
+    return (int16_t)(v < c->min ? c->min : v > c->max ? c->max : v);
+}
+
+static void coef_check(uint32_t algo, int16_t *m)    /* a loaded set: each within its range */
+{
+    uint32_t i;
+    for (i = 0; i < NCOEF; i++)
+        m[i] = coef_clamp(algo, i, m[i]);
+}
+
+static uint32_t coef_to_cc(uint32_t algo, uint32_t i, int32_t m)   /* the range onto 0..127 (rounded) */
+{
+    const coef_t *c = &alg(algo)->c[i < 5u ? i : 0];
+    int32_t span = c->max - c->min;
+    return span > 0 ? (uint32_t)(((m - c->min) * 127 + span / 2) / span) : 0u;
+}
+
+static int16_t coef_from_cc(uint32_t algo, uint32_t i, uint32_t v)   /* 0..127 onto the range (rounded) */
+{
+    const coef_t *c = &alg(algo)->c[i < 5u ? i : 0];
+    int32_t span = c->max - c->min;
+    return coef_clamp(algo, i, c->min + ((int32_t)v * span + 63) / 127);
+}
+
+static char *coef_show(char *b, uint32_t algo, uint32_t i, int32_t m)   /* "+1.234", "28.00" (a sign where it can be
+                                                                        * negative) */
+{
+    const coef_t *c = &alg(algo)->c[i < 5u ? i : 0];
+    if (c->min < 0)
+        *b++ = m < 0 ? '-' : '+';
+    return fix(b, (uint32_t)(m < 0 ? -m : m), c->div, c->div == 100u ? 2u : 3u);
+}
 
 /* ---- float helpers (FPU) ---- */
 typedef union { float f; uint32_t u; } fbits_t;
@@ -90,20 +183,82 @@ static FM1_FPU float f_sqrt(float x)
 }
 
 /* ---- the maps ---- */
-/* one step of algorithm algo with coefficients c: s (x, y, z, w) in place */
-static FM1_FPU void attr_map(uint32_t algo, const float *c, float *s)
+static FM1_FPU void attr_coefs(uint32_t algo, const int16_t *m, float *c)   /* stored -> the map's units */
 {
-    float x = s[0], y = s[1], z = s[2];
-    (void)algo;                                  /* (AL_STRANGE: the only one in v0.1) */
-    s[0] = f_sin(c[0] * y) - z * f_cos(c[1] * x);
-    s[1] = z * f_sin(c[2] * x) - f_cos(c[3] * y);
-    s[2] = c[4] * f_sin(x);
+    uint32_t i;
+    for (i = 0; i < NCOEF; i++)
+        c[i] = i < attr_ncoef(algo) ? (float)m[i] / (float)alg(algo)->c[i].div : 0.0f;
+}
+
+static void attr_start(uint32_t algo, float *s)  /* the state a restart begins at */
+{
+    s[0] = alg(algo)->s0[0];
+    s[1] = alg(algo)->s0[1];
+    s[2] = alg(algo)->s0[2];
     s[3] = 0.0f;
 }
 
-/* the window an axis is heard in: -2 .. +2 for STRANGE, as the patch's [scale -2. 2. 40 100] (values beyond
- * extrapolate, as scale does: x and y reach +-3). The pitch is (v / ATTR_SPAN) x RANGE / 2 semitones off the centre */
+static FM1_FPU void lorenz_d(const float *c, float x, float y, float z, float *d)
+{
+    d[0] = c[0] * (y - x);
+    d[1] = x * (c[1] - z) - y;
+    d[2] = x * y - c[2] * z;
+}
+
+/* one step of algorithm algo with coefficients c (the map's units): s (x, y, z, w) in place */
+static FM1_FPU void attr_map(uint32_t algo, const float *c, float *s)
+{
+    float x = s[0], y = s[1], z = s[2];
+    switch (algo) {
+    case AL_LOGISTIC: {
+        float r = c[0] < 4.0f ? c[0] : 4.0f;     /* (above 4 it leaves 0..1 and runs away) */
+        s[0] = r * x * (1.0f - x);
+        s[1] = x;                                /* (the view's y: the x before, the map's own picture) */
+        s[2] = 0.0f;
+        break;
+    }
+    case AL_HENON:
+        s[0] = 1.0f - c[0] * x * x + y;
+        s[1] = c[1] * x;
+        s[2] = 0.0f;
+        break;
+    case AL_LORENZ: {                            /* a midpoint (RK2) step of DT */
+        float d[3], h = c[3] > 0.0005f ? c[3] : 0.0005f;
+        lorenz_d(c, x, y, z, d);
+        lorenz_d(c, x + 0.5f * h * d[0], y + 0.5f * h * d[1], z + 0.5f * h * d[2], d);
+        s[0] = x + h * d[0];
+        s[1] = y + h * d[1];
+        s[2] = z + h * d[2];
+        break;
+    }
+    case AL_DEJONG:
+        s[0] = f_sin(c[0] * y) - f_cos(c[1] * x);
+        s[1] = f_sin(c[2] * x) - f_cos(c[3] * y);
+        s[2] = 0.0f;
+        break;
+    case AL_CLIFFORD:
+        s[0] = f_sin(c[0] * y) + c[2] * f_cos(c[0] * x);
+        s[1] = f_sin(c[1] * x) + c[3] * f_cos(c[1] * y);
+        s[2] = 0.0f;
+        break;
+    default:                                     /* AL_STRANGE */
+        s[0] = f_sin(c[0] * y) - z * f_cos(c[1] * x);
+        s[1] = z * f_sin(c[2] * x) - f_cos(c[3] * y);
+        s[2] = c[4] * f_sin(x);
+    }
+    s[3] = 0.0f;
+}
+
+/* the state as heard: each axis in its window, -2..+2 (values beyond extrapolate, as the patch's scale does). The
+ * pitch is (u / ATTR_SPAN) x RANGE / 2 semitones off the centre */
 #define ATTR_SPAN 2.0f
+static FM1_FPU void attr_heard(uint32_t algo, const float *s, float *u)
+{
+    const algo_t *a = alg(algo);
+    uint32_t k;
+    for (k = 0; k < 3u; k++)
+        u[k] = (s[k] - a->mid[k]) * (2.0f / a->half[k]);
+}
 
 /* ---- the history: what the screen draws (the ISR writes, the main loop reads) ---- */
 #define HN 256u                  /* states kept for the trail (a power of two) */
@@ -126,42 +281,53 @@ static FM1_FPU void hist_put(const float *s)
 #define LY_SKIP 300u             /* steps to forget the start */
 #define LY_N 1200u               /* steps measured */
 #define LY_D0 1.0e-4f            /* the shadow orbit's distance (float: 1e-7 is the rounding itself) */
-#define LY_MIN_M 50              /* chaotic enough: L >= 0.05 bits a step (tools/find_strange.py) */
-#define LY_SPREAD 1.0f           /* every axis wanders at least this far: more than one pitch */
+                                 /* (chaotic enough: algo_t.ly_min; STRANGE 0.05 bits a step, tools/find_strange.py) */
+#define LY_SPREAD 1.0f           /* every axis heard wanders at least this far (in its window): more than one pitch */
 #define SEARCH_TRIES 400u        /* candidates before NONE FOUND (one a frame) */
 #define LY_NONE (-1000000)
 
 /* the largest Lyapunov exponent of algo at c, in thousandths of a bit a step (Sprott's L), and whether every axis
  * spreads: LY_NONE when the orbit runs away or collapses (a fixed point: the shadow lands on it too) */
-static FM1_FPU int32_t attr_lyap(uint32_t algo, const float *c, int *spread_ok)
+static FM1_FPU int32_t attr_lyap(uint32_t algo, const float *c0, int *spread_ok)
 {
-    float s[4] = {0, 0, 0, 0}, e[4], lo[3], hi[3], sum = 0.0f;
+    float s[4], e[4], lo[3], hi[3], u[3], c[NCOEF], sum = 0.0f,
+          d0 = alg(algo)->flow ? LY_D0 * 100.0f : LY_D0;   /* (a flow: values of ~20 and a tiny divergence a step; at
+                                                           * 1e-4 its float rounding, 2e-6, is as large as the signal) */
     uint32_t i, k, nax = attr_axes(algo);
+    for (i = 0; i < NCOEF; i++)
+        c[i] = c0[i];
+    if (alg(algo)->flow)
+        c[3] = 0.01f;                            /* (a flow: measured at DT 0.01, whatever the knob says: the same
+                                                  * curve, so the same chaos; L in bits a 0.01) */
+    attr_start(algo, s);
     for (i = 0; i < LY_SKIP; i++)
         attr_map(algo, c, s);
-    e[0] = s[0] + LY_D0;
+    e[0] = s[0] + d0;
     e[1] = s[1];
     e[2] = s[2];
     e[3] = s[3];
+    attr_heard(algo, s, u);
     for (k = 0; k < 3u; k++)
-        lo[k] = hi[k] = s[k];
+        lo[k] = hi[k] = u[k];
     for (i = 0; i < LY_N; i++) {
         float d2 = 0.0f, d, r;
         attr_map(algo, c, s);
         attr_map(algo, c, e);
+        attr_heard(algo, s, u);
         for (k = 0; k < 3u; k++) {
             float dk = e[k] - s[k];
             if (!(s[k] > -1000.0f && s[k] < 1000.0f))
                 return LY_NONE;
-            d2 += dk * dk;
-            lo[k] = s[k] < lo[k] ? s[k] : lo[k];
-            hi[k] = s[k] > hi[k] ? s[k] : hi[k];
+            if (k < nax)                         /* (the map's own dimensions: LOGISTIC's y is only a copy) */
+                d2 += dk * dk;
+            lo[k] = u[k] < lo[k] ? u[k] : lo[k];
+            hi[k] = u[k] > hi[k] ? u[k] : hi[k];
         }
         if (!(d2 > 0.0f))
             return LY_NONE;
         d = f_sqrt(d2);
-        sum += f_log2(d / LY_D0);
-        r = LY_D0 / d;                           /* the shadow back to LY_D0 away, in the direction it went */
+        sum += f_log2(d / d0);
+        r = d0 / d;                              /* the shadow back to d0 away, in the direction it went */
         for (k = 0; k < 3u; k++)
             e[k] = s[k] + (e[k] - s[k]) * r;
     }
@@ -179,27 +345,28 @@ static struct {
     uint32_t lyap_sig;           /* the coefficients it was measured for */
 } srch;
 
-static FM1_FPU int32_t attr_lyap_m(uint32_t algo, const int16_t *m, int *spread_ok)   /* coefficients in thousandths */
+static FM1_FPU int32_t attr_lyap_m(uint32_t algo, const int16_t *m, int *spread_ok)   /* coefficients as stored */
 {
     float c[NCOEF];
-    uint32_t i;
-    for (i = 0; i < NCOEF; i++)
-        c[i] = (float)m[i] * 0.001f;
+    attr_coefs(algo, m, c);
     return attr_lyap(algo, c, spread_ok);
 }
 
-/* one SEARCH candidate (main loop): random coefficients as strange.js's reset() (-2..+2, here in thousandths); 1 when
- * it is chaotic and spreads, its coefficients in out[] */
-static int attr_search_try(uint32_t algo, int16_t *out)
+/* one SEARCH candidate (main loop): random coefficients in SEARCH's ranges, as strange.js's reset() (-2..+2 for
+ * STRANGE); a range of one value keeps what is set (now[]); 1 when it is chaotic enough and spreads, in out[] */
+static int attr_search_try(uint32_t algo, const int16_t *now, int16_t *out)
 {
     int16_t m[NCOEF] = {0};
     uint32_t i;
     int ok = 0;
     int32_t l;
-    for (i = 0; i < attr_ncoef(algo); i++)
-        m[i] = (int16_t)((int32_t)(rng() % 4001u) - 2000);
+    for (i = 0; i < attr_ncoef(algo); i++) {
+        const coef_t *c = &alg(algo)->c[i];
+        m[i] = c->shi > c->slo ? (int16_t)(c->slo + (int32_t)(rng() % (uint32_t)(c->shi - c->slo + 1))) :
+                                 coef_clamp(algo, i, now[i]);
+    }
     l = attr_lyap_m(algo, m, &ok);
-    if (l < LY_MIN_M || !ok)
+    if (l < alg(algo)->ly_min || !ok)
         return 0;
     for (i = 0; i < NCOEF; i++)
         out[i] = m[i];

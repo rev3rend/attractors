@@ -7,7 +7,9 @@
  *     spk()); a new entry where the words change. Its label: the parameter, spoken, after its page's name where the
  *     page says what it belongs to ("envelope attack", "L F O drift rate"; HOME's, WAVE's and OUTPUT's alone: "rate",
  *     "harmonic 5", "3 D spin"); a parameter on no page by its name, or what it is (the RATE of SYNC: "sync rate")
- *   the coefficients A..E (CC 108..112): as a CC in sets them (-2.000..+2.000)
+ *   the coefficients 1..5 (CC 108..112): their place in the range, in percent (each algorithm has its own: STRANGE's
+ *     A..E -2..+2, LORENZ's SIGMA, RHO, BETA, DT; a file cannot know which one plays: the screen reader says the
+ *     value)
  *   FREEZE, HOLD (CC 80, 64): "offon" (FREEZE 127: frozen)
  * Notes and the clock are left out: MIDItoSpeech reads controls.
  *   cc -O1 -Ibuild/gen -Ifirmware/src -Ifirmware/app -Itests -o build/host/gen_synthaccess tools/gen_synthaccess.c -lm
@@ -58,12 +60,23 @@ static void put_split(uint32_t id)               /* the CC values where the word
     char d[64], prev[64];
     prev[0] = 0;
     for (v = 0; v < 128u; v++) {
-        if (id >= K_COEF) {
-            int16_t keep = coef_m[id - K_COEF];
-            coef_m[id - K_COEF] = (int16_t)((int32_t)v * 4000 / 127 - 2000);   /* (as ui.c midi_up_frame) */
+        if (id >= K_COEF) {                      /* (the place in the range: 0 .. 100 percent) */
+            char n[8];
+            unum(n, (v * 100u + 63u) / 127u);
             d[0] = 0;
-            spk_value(d, sizeof d, id);
-            coef_m[id - K_COEF] = keep;
+            sp_cat(d, sizeof d, n);
+            sp_cat(d, sizeof d, " percent");
+        } else if (id == P_LTARGET) {            /* (by number too: the names are the algorithm's) */
+            uint32_t t = prm_from_cc(id, v);
+            char n[4];
+            d[0] = 0;
+            if (t >= 5u)
+                sp_cat(d, sizeof d, "all");
+            else {
+                unum(n, t + 1u);
+                sp_cat(d, sizeof d, "coefficient ");
+                sp_cat(d, sizeof d, n);
+            }
         } else {
             uint8_t keep = prm[id];
             prm[id] = (uint8_t)prm_from_cc(id, v);
@@ -118,8 +131,11 @@ int main(void)
             continue;
         }
         if (id >= K_COEF) {
+            char n[4];
+            unum(n, id - K_COEF + 1u);
             d[0] = 0;
-            spk_label(d, sizeof d, id);
+            sp_cat(d, sizeof d, "coefficient ");
+            sp_cat(d, sizeof d, n);
         } else
             label(d, sizeof d, id);
         put_str(d);

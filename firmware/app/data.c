@@ -22,12 +22,13 @@ static void data_load(void)
     n = store_load(DATA_SLOT, APP_ID, &d, sizeof d);
     if (n < (int32_t)sizeof d.coef)
         return;
-    for (i = 0; i < NCOEF; i++)
-        coef_m[i] = d.coef[i] < -2000 ? -2000 : d.coef[i] > 2000 ? 2000 : d.coef[i];
     n -= (int32_t)sizeof d.coef;
     for (i = 0; i < NPRM && (int32_t)i < n; i++)
         prm[i] = d.prm[i];
     prm_check(0, NPRM);
+    coef_check(prm[P_ALGO], d.coef);             /* (the algorithm's own ranges: after prm[]) */
+    for (i = 0; i < NCOEF; i++)
+        coef_m[i] = d.coef[i];
     snd.reset_req = 1;
 }
 

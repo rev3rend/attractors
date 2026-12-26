@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* Presets (docs/SPEC.md "What is stored"): a sound is the algorithm, its coefficients and the sound's own settings
- * (prm[0 .. NSND), params.c). 16 factory presets in flash (F01..F16: STRANGE attractors found by
- * tools/find_strange.py, seed 1993, with a few settings each), 32 user slots in one store record (slot 1).
- * PRESETS browses F01..F16 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
+ * (prm[0 .. NSND), params.c). 33 factory presets in flash: F01..F16 STRANGE attractors found by
+ * tools/find_strange.py (seed 1993), then F17.. two to four for each later algorithm (their classic settings and a few
+ * measured for this: docs/SPEC.md), each with a few settings; 32 user slots in one store record (slot 1).
+ * PRESETS browses F01..F33 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
  * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record).
  * A sound includes WAVE's 16 harmonics (prm[P_H1 ..]): the factory presets are sines; a user slot keeps its own in
  * users.harm[] (a record from before them loads as sines). */
-#define NFACT 16u
+#define NFACT 33u
 #define NUSER 32u
 #define PRE_SLOT 1u              /* the store slot of the user presets (data.c: 0, the settings) */
 #define PRE_NONE 255u
@@ -35,8 +36,9 @@ typedef struct {                 /* a sound as get / apply / capture see it: the
 static user_rec_t users;
 
 typedef struct {
-    int16_t c[5];
+    int16_t c[5];                /* as stored: in 1/div of each coefficient (attr.c ALG) */
     uint8_t rate, range, depth, fade, glide, quant, scale;
+    uint8_t algo, ldepth, lrate, ltarget;        /* (left out: STRANGE, no drift) */
 } fact_t;
 
 /* tools/find_strange.py 16 1993: L (bits a step) 0.12 .. 0.66, every axis spreading at least 1.4. The settings
@@ -58,6 +60,28 @@ static const fact_t FACT[NFACT] = {
     {{-982, -775, -1554, 1742, 1725}, 85, 48, 40, 70, 5, 1, 9},     /* fifths */
     {{-1236, 1234, -527, 1627, 1353}, 30, 24, 4, 0, 60, 1, 3},      /* dorian, a slow walk */
     {{-1091, -761, 373, 1531, 1921}, 90, 60, 48, 75, 0, 0, 0},
+    /* LOGISTIC (R): a period of 4 played as a loop (DEPTH 1: one pitch at a time), the period-3 window (a chord of 3),
+     * the route to chaos (the LFO sweeps R 3.55 .. 3.85: a loop of 8, chaos, the window of 3 and back), full chaos */
+    {{3500}, 70, 48, 1, 0, 0, 1, 4, AL_LOGISTIC},                        /* pentatonic */
+    {{3830}, 80, 36, 3, 0, 10, 1, 1, AL_LOGISTIC},                       /* major */
+    {{3700}, 85, 48, 8, 60, 0, 0, 0, AL_LOGISTIC, 100, 20, 0},         /* (a sweep in ~30 s) */
+    {{3990}, 90, 60, 16, 70, 0, 0, 0, AL_LOGISTIC},
+    /* HENON (A, B): the classic 1.4 / 0.3, a thinner one at the edge of chaos, a wider one, a loop of 7 (1.3 / 0.3) */
+    {{1400, 300}, 80, 48, 16, 50, 0, 0, 0, AL_HENON},
+    {{1080, 300}, 70, 36, 24, 60, 10, 1, 2, AL_HENON},                   /* minor */
+    {{1000, 400}, 90, 60, 32, 70, 0, 0, 0, AL_HENON},
+    {{1300, 300}, 75, 48, 1, 0, 0, 1, 1, AL_HENON},                      /* the 7 as a melody, major */
+    /* LORENZ (SIGMA, RHO, BETA, DT): the classic 10 / 28 / 8/3 gliding, a faster wilder one, the classic slow and wide */
+    {{1000, 2800, 267, 10}, 80, 36, 16, 50, 0, 0, 0, AL_LORENZ},
+    {{1600, 4592, 400, 5}, 90, 30, 24, 60, 0, 0, 0, AL_LORENZ},
+    {{1000, 2800, 267, 4}, 100, 48, 64, 85, 20, 0, 0, AL_LORENZ},
+    /* DE JONG (A..D), CLIFFORD (A..D): well-known sets */
+    {{1400, -2300, 2400, -2100}, 80, 48, 16, 50, 0, 0, 0, AL_DEJONG},
+    {{2010, -2530, 1610, -330}, 70, 36, 32, 60, 10, 1, 3, AL_DEJONG},    /* dorian */
+    {{-2000, -2000, -1200, 2000}, 95, 60, 48, 80, 0, 0, 0, AL_DEJONG},
+    {{-1400, 1600, 1000, 700}, 80, 48, 16, 50, 0, 0, 0, AL_CLIFFORD},
+    {{1700, 1700, 600, 1200}, 60, 36, 24, 60, 30, 1, 6, AL_CLIFFORD},   /* whole tone, gliding */
+    {{-1800, -2000, -500, -900}, 90, 60, 40, 75, 0, 0, 0, AL_CLIFFORD},
 };
 
 static void harm_sine(uint8_t *h)                /* WAVE's default: the fundamental alone */
@@ -75,7 +99,12 @@ static void preset_from_fact(preset_t *p, uint32_t f)   /* a factory preset in t
         p->prm[i] = i < NSND ? PRM[i].def : 0u;
     for (i = 0; i < NCOEF; i++)
         p->coef[i] = i < 5u ? F->c[i] : 0;
-    p->prm[P_ALGO] = AL_STRANGE;
+    p->prm[P_ALGO] = F->algo;
+    p->prm[P_LDEPTH] = F->ldepth;
+    if (F->ldepth) {
+        p->prm[P_LRATE] = F->lrate;
+        p->prm[P_LTARGET] = F->ltarget;
+    }
     p->prm[P_RATE] = F->rate;
     p->prm[P_RANGE] = F->range;
     p->prm[P_DEPTH] = F->depth;
@@ -94,8 +123,7 @@ static void preset_check(preset_t *p, uint8_t *h)   /* a stored slot within rang
     for (i = 0; i < NSND; i++)
         if (p->prm[i] < PRM[i].min || p->prm[i] > PRM[i].max)
             p->prm[i] = PRM[i].def;
-    for (i = 0; i < NCOEF; i++)
-        p->coef[i] = p->coef[i] < -2000 ? -2000 : p->coef[i] > 2000 ? 2000 : p->coef[i];
+    coef_check(p->prm[P_ALGO], p->coef);         /* (after prm[]: the algorithm's own ranges) */
 }
 
 static void presets_load(void)                   /* power-on: the user slots (none, another app's: all empty) */

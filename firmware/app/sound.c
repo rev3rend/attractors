@@ -279,22 +279,27 @@ static FM1_FPU float step_samples(void)          /* RATE: samples a step, intern
 /* a step: the attractor once, its state into the next slot and the history; MIDI notes out */
 static FM1_FPU void snd_step(float lfo, float centre_note)
 {
-    float c[NCOEF], semi_k = (float)prm[P_RANGE] * 0.5f / ATTR_SPAN, rel[NAX_MAX];
+    float c[NCOEF], semi_k = (float)prm[P_RANGE] * 0.5f / ATTR_SPAN, rel[NAX_MAX], u[3];
     uint32_t i, algo = prm[P_ALGO], slot = snd.head, nc = attr_ncoef(algo);
-    float drift = lfo * (float)prm[P_LDEPTH] * 0.005f;
-    for (i = 0; i < NCOEF; i++) {
-        c[i] = (float)coef_m[i] * 0.001f;
-        if (i < nc && (prm[P_LTARGET] == 5u || prm[P_LTARGET] == i))
-            c[i] += drift;
-    }
+    float drift = lfo * (float)prm[P_LDEPTH] * 0.01f * 0.125f;   /* 100 %: +- an eighth of the coefficient's range
+                                                                 * (STRANGE's -2..+2: +-0.5, as before) */
+    int16_t m[NCOEF];
+    for (i = 0; i < NCOEF; i++)
+        m[i] = coef_m[i];
+    attr_coefs(algo, m, c);
+    for (i = 0; i < nc; i++)
+        if (prm[P_LTARGET] == 5u || prm[P_LTARGET] == i)
+            c[i] += drift * (float)(alg(algo)->c[i].max - alg(algo)->c[i].min) / (float)alg(algo)->c[i].div;
     attr_map(algo, c, snd.s);
-    if (!(snd.s[0] > -100.0f && snd.s[0] < 100.0f && snd.s[1] > -100.0f && snd.s[1] < 100.0f && snd.s[2] > -100.0f &&
-          snd.s[2] < 100.0f))
-        snd.s[0] = snd.s[1] = snd.s[2] = snd.s[3] = 0.0f;   /* (a runaway: start again rather than go silent) */
-    hist_put(snd.s);
+    attr_heard(algo, snd.s, u);
+    if (!(u[0] > -100.0f && u[0] < 100.0f && u[1] > -100.0f && u[1] < 100.0f && u[2] > -100.0f && u[2] < 100.0f)) {
+        attr_start(algo, snd.s);                 /* (a runaway: start again rather than go silent) */
+        attr_heard(algo, snd.s, u);
+    }
+    hist_put(u);
     snd.steps = snd.steps + 1u;
     for (i = 0; i < snd.nax; i++) {
-        float p = centre_note + snd.s[i] * semi_k;
+        float p = centre_note + u[i] * semi_k;
         if (prm[P_QUANT])
             p = quantize(p, centre_note);
         rel[i] = p - centre_note;
@@ -317,7 +322,7 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
         snd.div_count = 0;
         notes_off();
         if (!vel) {                              /* FROM Y: -2..+2 onto 1..127 */
-            float v = 64.0f + snd.s[1] * 31.5f;
+            float v = 64.0f + u[1] * 31.5f;
             vel = v < 1.0f ? 1u : v > 127.0f ? 127u : (uint32_t)v;
         }
         for (i = 0; i < axes && i < snd.nax; i++) {
@@ -483,7 +488,7 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
         int32_t d = (int32_t)(bk_ratio[i] - bk_ratio_now[i]);
         bk_ratio_now[i] = (uint32_t)((int32_t)bk_ratio_now[i] + (int32_t)((float)d * glide_k));
     }
-    /* SPREAD: x to the left, z to the right, y in the middle; equal power (the same loudness wherever an axis sits),
+    /* SPREAD: x to the left, z to the right, y in the middle (2D: y to the right; 1D: x in the middle); equal power (the same loudness wherever an axis sits),
      * a half each in the middle as before (Q15 gains: L, R per axis) */
     {
         float th = 0.7853982f * (1.0f - 0.01f * (float)prm[P_SPREAD]);   /* x's angle: pi/4 middle .. 0 left */
@@ -491,6 +496,11 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
         pan[0] = gs;    pan[1] = go;
         pan[2] = 16384; pan[3] = 16384;
         pan[4] = go;    pan[5] = gs;
+        if (snd.nax == 2u) {                     /* (a 2D map: x left, y right) */
+            pan[2] = go;
+            pan[3] = gs;
+        } else if (snd.nax == 1u)                /* (a 1D map: the middle) */
+            pan[0] = pan[1] = 16384;
     }
 }
 
@@ -570,7 +580,7 @@ static void snd_block(int32_t *out, uint32_t n)
     }
     if (snd.reset_req) {
         snd.reset_req = 0;
-        snd.s[0] = snd.s[1] = snd.s[2] = snd.s[3] = 0.0f;
+        attr_start(prm[P_ALGO], snd.s);
         snd.filled = 0;
         snd.head = 0;
         snd.retire = 0;

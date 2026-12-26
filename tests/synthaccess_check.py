@@ -47,8 +47,9 @@ check("CC 27: \"sync rate sixteenth note triplets\" among its words",
       "sixteenth note triplets" in cc["27"]["enum"] and cc["27"]["label"] == "sync rate")
 check("CC 72: \"envelope release\" in milliseconds and seconds", cc["72"]["label"] == "envelope release" and
       any(w.endswith(" milliseconds") for w in cc["72"]["enum"]) and any(w.endswith(" seconds") for w in cc["72"]["enum"]))
-check("CC 108 0 / 127: coefficient A minus 2.000 / plus 2.000",
-      said(108, 0) == "coefficient A minus 2.000" and said(108, 127) == "coefficient A plus 2.000")
+check("CC 108 0 / 64 / 127: coefficient 1, 0 / 50 / 100 percent (its place in the algorithm's range)",
+      said(108, 0) == "coefficient 1 0 percent" and said(108, 64) == "coefficient 1 50 percent" and
+      said(108, 127) == "coefficient 1 100 percent")
 check("CC 118: \"harmonic 7\", 0 .. 100 percent", said(118, 0) == "harmonic 7 0 percent" and
       said(118, 127) == "harmonic 7 100 percent")
 check("CC 86: octave minus 3 .. 3", said(86, 0) == "octave minus 3" and said(86, 127) == "octave 3")

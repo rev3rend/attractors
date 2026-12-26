@@ -29,7 +29,7 @@ enum {
     NPRM
 };
 #define NHARM 16u
-enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_COEF01, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
+enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_TARGET, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
        F_NOTE };   /* how a value is shown */
 enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_WAVE,
        NPAGES };
@@ -61,8 +61,10 @@ static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
-static const char *const ALGO_N[1] = {"STRANGE"};
-#define ALGO_MAX 0u              /* the last algorithm offered (docs/SPEC.md milestone 9 adds the book's) */
+static const char *const ALGO_N[6] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD"};
+#define ALGO_MAX 5u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
+static uint32_t attr_ncoef(uint32_t algo);       /* (attr.c: the algorithm's coefficients and their names) */
+static const char *attr_coef_name(uint32_t algo, uint32_t i);
 
 static const prm_t PRM[NPRM] = {
     [P_RATE] = {"RATE", 0, 100, 80, F_RATE, 0},          /* 0.5 .. 500 steps/s; 80: ~126/s */
@@ -78,8 +80,8 @@ static const prm_t PRM[NPRM] = {
     [P_FADE] = {"AGE FADE", 0, 100, 50, F_PCT, 0},
     [P_GLIDE] = {"GLIDE", 0, 100, 10, F_GLIDE, 0},
     [P_LRATE] = {"RATE", 0, 100, 30, F_LRATE, 0},
-    [P_LDEPTH] = {"DEPTH", 0, 100, 0, F_COEF01, 0},
-    [P_LTARGET] = {"TARGET", 0, 5, 0, F_ENUM, TARGET_N},
+    [P_LDEPTH] = {"DEPTH", 0, 100, 0, F_PCT, 0},       /* 100 %: +- an eighth of the coefficient's range */
+    [P_LTARGET] = {"TARGET", 0, 5, 0, F_TARGET, TARGET_N},   /* (shown by the algorithm's names: SIGMA, R) */
     [P_LSHAPE] = {"SHAPE", 0, 2, 0, F_ENUM, LSHAPE_N},
     [P_RVMIX] = {"REVERB", 0, 100, 0, F_PCT, 0},
     [P_RVSIZE] = {"SIZE", 0, 100, 50, F_PCT, 0},
@@ -190,6 +192,8 @@ static uint8_t wave_win;                         /* WAVE: the four harmonics the
 static uint32_t page_knob(uint32_t p, uint32_t k)
 {
     uint32_t id = PAGE_KNOB[p % NPAGES][k & 3u];
+    if (id >= K_COEF && id != NONE && id - K_COEF >= attr_ncoef(prm[P_ALGO]))
+        return NONE;                             /* (EDIT: the algorithm's own coefficients, LOGISTIC's one) */
     if (p == PG_WAVE)
         return P_H1 + 4u * (wave_win & 3u) + (k & 3u);
     return id == P_RATE && prm[P_RMODE] ? P_RSYNC : id;
@@ -286,12 +290,6 @@ static char *fix(char *b, uint32_t v, uint32_t div, uint32_t dec)   /* v / div w
     return unum(b, f);
 }
 
-static char *coef_text(char *b, int32_t m)       /* thousandths -> "+1.234" */
-{
-    *b++ = m < 0 ? '-' : '+';
-    return fix(b, (uint32_t)(m < 0 ? -m : m), 1000u, 3u);
-}
-
 static char *ms_text(char *b, uint32_t ms)       /* "12 ms", "1.25 s" */
 {
     if (ms < 1000u)
@@ -332,9 +330,8 @@ static void prm_text(char *b, uint32_t id)       /* the value as the screen show
         cat(m < 1000u ? fix(b, m, 1000u, 3u) : fix(b, m, 1000u, 2u), " HZ");
         break;
     }
-    case F_COEF01:
-        cat(b, "+-");
-        fix(b + 2, v * 5u, 1000u, 3u);           /* 0..100 -> 0..0.500 */
+    case F_TARGET:                               /* the coefficient's own name; one the algorithm lacks: NONE */
+        cat(b, v >= 5u ? "ALL" : v < attr_ncoef(prm[P_ALGO]) ? attr_coef_name(prm[P_ALGO], v) : "NONE");
         break;
     case F_BPM:
         cat(unum(b, v), " BPM");

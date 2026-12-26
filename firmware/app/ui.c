@@ -261,18 +261,16 @@ static uint32_t knob_sig(uint32_t id)
 
 static const char *knob_label(uint32_t id, char *b)
 {
-    if (id >= K_COEF) {
-        b[0] = (char)('A' + id - K_COEF);
-        b[1] = 0;
-        return b;
-    }
+    (void)b;
+    if (id >= K_COEF)
+        return attr_coef_name(prm[P_ALGO], id - K_COEF);   /* "A", "R", "SIGMA" */
     return PRM[id].name;
 }
 
 static void knob_value(uint32_t id, char *b)
 {
     if (id >= K_COEF)
-        coef_text(b, coef_m[id - K_COEF]);
+        coef_show(b, prm[P_ALGO], id - K_COEF, coef_m[id - K_COEF]);
     else
         prm_text(b, id);
 }
@@ -399,7 +397,7 @@ static uint32_t sig_foot(void)
 
 static const char *const HINT[NPAGES][2] = {
     {"", ""},
-    {"THE COEFFICIENTS OF THE MAP", "REC: SEARCH FOR A NEW ONE"},
+    {"THE ALGORITHM'S COEFFICIENTS", "REC: SEARCH FOR A NEW ONE"},
     {"THE EQUATIONS AND THEIR CHAOS", "L > 0: CHAOTIC (BITS A STEP)"},
     {"PITCHES ON A SCALE OR FREE", "ROOT KEY: THE HELD KEY"},
     {"THE CLOUD'S GATE AND ITS AGE", "AGE FADE: OLDER STATES QUIETER"},
@@ -449,7 +447,7 @@ static void draw_foot(void)
 /* a page: its title (and SOON), four rows (name, value, a bar), the small view */
 static uint32_t sig_page(void)
 {
-    uint32_t h = hmix(2166136261u, ui.page), k;
+    uint32_t h = hmix(hmix(2166136261u, ui.page), prm[P_ALGO]), k;   /* (the algorithm: EDIT's names, the equations) */
     for (k = 0; k < 4u; k++)
         h = hmix(h, knob_sig(page_knob(ui.page, k)));
     if (ui.page == PG_EDIT2) {
@@ -471,9 +469,14 @@ static void draw_row(uint32_t k, uint32_t id, int32_t w)   /* a row in its own s
         knob_value(id, b);
         cv_text_fit(4, 12, &AF_M, b, T_TEXT, T_BG, w - 8);
         cv_rect(4, 30, bw, 2, T_RAISE);
-        if (id >= K_COEF) {                      /* -2..+2 from the middle */
-            int32_t m = coef_m[id - K_COEF], half = bw / 2, f = m * half / 2000;
-            cv_rect(4 + half + (f < 0 ? f : 0), 30, f < 0 ? -f : f, 2, T_THEME);
+        if (id >= K_COEF) {                      /* a range around 0: from the middle; else from the left */
+            const coef_t *c = &alg(prm[P_ALGO])->c[id - K_COEF];
+            int32_t m = coef_m[id - K_COEF];
+            if (c->min < 0) {
+                int32_t half = bw / 2, lim = c->max > -c->min ? c->max : -c->min, f = m * half / lim;
+                cv_rect(4 + half + (f < 0 ? f : 0), 30, f < 0 ? -f : f, 2, T_THEME);
+            } else
+                cv_rect(4, 30, (m - c->min) * bw / (c->max - c->min), 2, T_THEME);
         } else {
             uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
             fill = span ? (int32_t)((uint32_t)(prm[id] - PRM[id].min) * (uint32_t)bw / span) : bw;
@@ -496,7 +499,7 @@ static void draw_page(void)                      /* the title, four rows, the sm
     draw_title(PAGE_NAME[ui.page]);
     if (ui.page == PG_EDIT2) {
         char b[32];
-        draw_row(0, K_COEF + 4u, 240);
+        draw_row(0, page_knob(PG_EDIT2, 0), 240);   /* (E: STRANGE's fifth; the others: none) */
         cv_begin(240, ROW_H, T_BG);
         cv_text(4, 0, &AF_S, "LYAPUNOV L", T_MID);
         if (ui.coef_sig != srch.lyap_sig)
@@ -514,7 +517,8 @@ static void draw_page(void)                      /* the title, four rows, the sm
         cv_blit(0, ROW_Y + ROW_H);
         cv_begin(240, 2u * ROW_H, T_BG);
         for (k = 0; k < 3u; k++)
-            cv_text_fit(4, 6 + (int32_t)k * 18, &AF_M, STRANGE_EQ[k], T_TEXT, T_BG, 232);
+            if (alg(prm[P_ALGO])->eq[k])
+                cv_text_fit(4, 6 + (int32_t)k * 18, &AF_M, alg(prm[P_ALGO])->eq[k], T_TEXT, T_BG, 232);
         cv_blit(0, ROW_Y + 2u * ROW_H);
         return;
     }
@@ -623,11 +627,11 @@ static void prm_turn(uint32_t id, int32_t steps)
 {
     if (id == NONE || !steps)
         return;
-    if (id >= K_COEF) {                          /* a coefficient: 0.01 a detent */
-        int32_t v = coef_m[id - K_COEF] + steps * 10;
-        coef_m[id - K_COEF] = (int16_t)(v < -2000 ? -2000 : v > 2000 ? 2000 : v);
+    if (id >= K_COEF) {                          /* a coefficient: its step a detent (0.01 for most) */
+        uint32_t i = id - K_COEF, a = prm[P_ALGO];
+        coef_m[i] = coef_clamp(a, i, coef_m[i] + steps * alg(a)->c[i].step);
         if (prm[P_CCOUT])
-            cc_send(CC_COEF0 + id - K_COEF, (uint32_t)(coef_m[id - K_COEF] + 2000) * 127u / 4000u);
+            cc_send(CC_COEF0 + i, coef_to_cc(a, i, coef_m[i]));
     } else {
         int32_t v = (int32_t)prm[id] + steps;
         if (id == P_SNAP) {
@@ -661,7 +665,9 @@ static void search_frame(void)                   /* one candidate a frame */
     char b[32];
     if (!srch.active)
         return;
-    if (attr_search_try(prm[P_ALGO], c)) {
+    for (i = 0; i < NCOEF; i++)
+        c[i] = coef_m[i];
+    if (attr_search_try(prm[P_ALGO], c, c)) {
         for (i = 0; i < NCOEF; i++)
             coef_m[i] = c[i];
         prm[P_PRESET] = PRE_NONE;
@@ -700,6 +706,24 @@ static void lyap_frame(void)                     /* EDIT 2's L: measured once th
     }
 }
 
+/* ALGORITHM (the knob, its CC): another algorithm with its own coefficients' defaults (its classic settings), the
+ * sound's other settings kept, the trail and the bank restarted; the top bar says its name */
+static void algo_set(uint32_t a, int cc)
+{
+    uint32_t i;
+    if (a > ALGO_MAX || a == prm[P_ALGO])
+        return;
+    prm[P_ALGO] = (uint8_t)a;
+    for (i = 0; i < NCOEF; i++)
+        coef_m[i] = i < attr_ncoef(a) ? alg(a)->c[i].def : 0;
+    prm[P_PRESET] = PRE_NONE;
+    snd.reset_req = 1;
+    snd.notes_off_req = 1;
+    if (cc)
+        send_cc(P_ALGO);
+    msg(ALGO_N[a]);
+}
+
 static void load_preset(uint32_t code)
 {
     char b[24];
@@ -731,7 +755,9 @@ static void midi_up_frame(void)                  /* what the ISR passed up: CCs,
                 if (d2 >= 64u)
                     search_start();
             } else if (d1 >= CC_COEF0 && d1 < CC_COEF0 + NCOEF)
-                coef_m[d1 - CC_COEF0] = (int16_t)((int32_t)d2 * 4000 / 127 - 2000);
+                coef_m[d1 - CC_COEF0] = coef_from_cc(prm[P_ALGO], d1 - CC_COEF0, d2);
+            else if (d1 == PRM_CC[P_ALGO])
+                algo_set(prm_from_cc(P_ALGO, d2), 0);
             else
                 for (i = 0; i < NPRM; i++)
                     if (PRM_CC[i] == d1) {
@@ -931,9 +957,7 @@ static void ui_frame(void)
         }
         if ((e = panel_enc(EN_ALGO)) != 0) {
             int32_t a = (int32_t)prm[P_ALGO] + e;
-            prm[P_ALGO] = (uint8_t)(a < 0 ? 0 : a > (int32_t)ALGO_MAX ? ALGO_MAX : (uint32_t)a);
-            send_cc(P_ALGO);
-            msg(ALGO_MAX ? ALGO_N[prm[P_ALGO]] : "MORE ALGORITHMS: SOON");
+            algo_set((uint32_t)(a < 0 ? 0 : a > (int32_t)ALGO_MAX ? ALGO_MAX : a), 1);
         }
         if ((e = panel_enc(EN_PRESET)) != 0) {
             int32_t n = (int32_t)preset_count(), p = (int32_t)preset_pos(prm[P_PRESET]) + e;

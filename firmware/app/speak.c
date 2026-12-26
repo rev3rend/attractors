@@ -30,7 +30,8 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"1/16", "sixteenth notes"},   {"1/32", "thirty second notes"}, {"1/4.", "dotted quarter notes"},
     {"1/8.", "dotted eighth notes"}, {"1/16.", "dotted sixteenth notes"}, {"1/4T", "quarter note triplets"},
     {"1/8T", "eighth note triplets"}, {"1/16T", "sixteenth note triplets"}, {"1/32T", "thirty second note triplets"},
-    {"...", "measuring"},
+    {"...", "measuring"},          {"DT", "time step"},           {"HENON", "Henon"},
+    {"DE", "de"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 #define SPK_D (SR_MAX * 4u)      /* a readout: four SAYs at most (sr_say_long: the first and three more) */
@@ -226,9 +227,17 @@ static void spk_lyap(char *d, unsigned max)      /* EDIT 2's L, as the screen sh
     }
 }
 
-static const char *const SPK_EQ[1] = {           /* the equations EDIT 2 shows (attr.c STRANGE_EQ), spoken */
-    "X equals sine of A times Y, minus Z times cosine of B times X. Y equals Z times sine of C times X, minus "
-    "cosine of D times Y. Z equals E times sine of X.",
+static const char *const SPK_EQ[NALGO] = {      /* the equations EDIT 2 shows (attr.c ALG[].eq), spoken */
+    [AL_STRANGE] = "X equals sine of A times Y, minus Z times cosine of B times X. Y equals Z times sine of C times X, "
+                   "minus cosine of D times Y. Z equals E times sine of X.",
+    [AL_LOGISTIC] = "X equals R times X times 1 minus X. The view's Y is the X before.",
+    [AL_HENON] = "X equals 1 minus A times X squared, plus Y. Y equals B times X.",
+    [AL_LORENZ] = "a flow. X changes by sigma times Y minus X. Y changes by X times rho minus Z, minus Y. Z changes by "
+                  "X times Y, minus beta times Z. Each step moves it by the time step.",
+    [AL_DEJONG] = "X equals sine of A times Y, minus cosine of B times X. Y equals sine of C times X, minus cosine of "
+                  "D times Y.",
+    [AL_CLIFFORD] = "X equals sine of A times Y, plus C times cosine of A times X. Y equals sine of B times X, plus D "
+                    "times cosine of B times Y.",
 };
 
 static void spk_page(char *d, unsigned max)      /* "envelope page. attack 25 milliseconds, ..." */
@@ -257,7 +266,7 @@ static void spk_page(char *d, unsigned max)      /* "envelope page. attack 25 mi
         sp_cat(d, max, ", ");
         spk_lyap(d, max);
         sp_cat(d, max, ". ");
-        sp_cat(d, max, SPK_EQ[0]);
+        sp_cat(d, max, SPK_EQ[prm[P_ALGO] < NALGO ? prm[P_ALGO] : 0]);
         return;
     }
     if (ui.page == PG_WAVE) {                    /* the harmonics outside the window that sound */
