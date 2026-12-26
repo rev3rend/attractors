@@ -12,7 +12,9 @@
  *   sound.c   the audio ISR: notes in, the clock, the steps, the oscillator bank, MIDI notes and CCs out
  *   presets.c factory presets (tools/find_strange.py) and the 32 user slots
  *   data.c    the settings record (SAVE held, power-on)
- *   ui.c      the panel: pages, controls, LEDs, the view, lazy drawing by rows */
+ *   ui.c      the panel: pages, controls, LEDs, the view, lazy drawing by rows
+ *   sr.c      the screen reader's link (fm1-reader: SysEx over USB-MIDI)
+ *   speak.c   what the screen reader says: what changed on the screen, in full words */
 #ifndef APP_NAME
 #define APP_NAME "ATTRACTORS"
 #endif
@@ -30,6 +32,8 @@
 #include "presets.c"
 #include "data.c"
 #include "ui.c"
+#include "sr.c"
+#include "speak.c"
 
 static void app_init(void)
 {
@@ -39,7 +43,19 @@ static void app_init(void)
     ui_init();
 }
 
-static void app_frame(void) { ui_frame(); }
+static void app_frame(void)
+{
+    ui_frame();
+    speak_frame();                               /* (speak.c: what changed, to a listening screen reader) */
+}
+
+static void app_sysex(void)                      /* the screen reader's frames; the rest stays for the update entry */
+{
+    const uint8_t *p;
+    uint32_t n;
+    if (ota_frame_get(&p, &n) && sr_frame(p, n, fm1_ms))
+        ota_frame_done();
+}
 
 static void app_audio(int32_t *out, uint32_t n) { snd_block(out, n); }
 

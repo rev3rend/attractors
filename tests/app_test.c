@@ -255,6 +255,8 @@ static void controls(void)
     check("ARP: WAVE, its LED", ui.page == PG_WAVE && host_led[panel.btn[B_ARP]]);
     press(B_HOME);
     check("... HOME: its LED off", !host_led[panel.btn[B_ARP]]);
+    render(CTL);
+    drain_out();                                 /* (HOME on HOME before: the view's CC) */
     press(B_SEQ);
     render(CTL);                                 /* (CCs leave from the ISR: midi_out has one context) */
     check("SEQ: HOLD on, its LED, CC 64 sent", prm[P_HOLD] && host_led[panel.btn[B_SEQ]] && host_midi_out(&pkt) &&
@@ -530,8 +532,11 @@ static void sound(void)
                 if ((d = abs(buf[2u * i] - buf[2u * i - 2u])) > jump)
                     jump = d;
         }
-        check("DEPTH 64 -> 16: one state a block, faded (no larger step than steady)", snd.filled == 16u && snd.depth == 16u &&
-                                                                                          jump <= steady + steady / 4);
+        printf("  (the largest step: %d held still, %d as DEPTH falls)\n", (int)steady, (int)jump);
+        /* (unfaded, a state's removal jumps 20 x and more: 1127 against 26 held still, measured 2026-12-26; faded: 51.
+         * The held sound's step depends on where the attractor is: a quiet low cloud steps little) */
+        check("DEPTH 64 -> 16: one state a block, faded (no step over 3 x the held sound's)", snd.filled == 16u &&
+              snd.depth == 16u && jump <= 3 * steady);
         prm[P_DEPTH] = 64;
         prm[P_RATE] = 100;
         render(FS / 2u);
@@ -818,10 +823,16 @@ static void sound(void)
     quiet();
 }
 
+static int reader_alive;                         /* the reader test: a HELLO every 2 s, as a real reader sends */
+static void sr_hello(void);
+
 static void frames(uint32_t n)
 {
-    while (n--)
+    while (n--) {
+        if (reader_alive && fm1_ms % 2000u < 16u && !host_sx_ready)   /* (not over a frame still waiting) */
+            sr_hello();
         host_frame();
+    }
 }
 
 /* ---------------------------------------------------------------- WAVE --- */
@@ -1410,6 +1421,295 @@ static void usb_audio(void)
     power_cycle();
 }
 
+
+/* ------------------------------------------------------------ the screen reader (fm1-reader) --- */
+static void sr_hello(void)
+{
+    static const uint8_t HELLO[5] = {0x7D, 0x53, 0x52, 1, 1};   /* (between F0 and F7) */
+    host_sysex_in(HELLO, sizeof HELLO);
+}
+
+/* the SAYs sent since the last call, joined with " | " into out; the flags of the last one */
+static uint32_t sr_heard(char *out, uint32_t max, uint32_t *flags)
+{
+    static uint32_t pos;
+    uint32_t i = pos, n = 0, says = 0;
+    out[0] = 0;
+    if (pos > host_sx_out_len)
+        pos = i = 0;
+    while (i + 6u < host_sx_out_len) {
+        if (host_sx_out[i] == 0xF0 && host_sx_out[i + 1u] == 0x7D && host_sx_out[i + 4u] == 16u) {
+            uint32_t j = i + 6u;
+            if (flags)
+                *flags = host_sx_out[i + 5u];
+            if (says++ && n + 3u < max)
+                out[n++] = ' ', out[n++] = '|', out[n++] = ' ';
+            while (j < host_sx_out_len && host_sx_out[j] != 0xF7 && n + 1u < max)
+                out[n++] = (char)host_sx_out[j++];
+            out[n] = 0;
+            i = j;
+        }
+        i++;
+    }
+    pos = host_sx_out_len;
+    return says;
+}
+
+static uint32_t sr_bad_words(const char *d)      /* the rules: full words; spelled letters (A, C P U) and MIDI only */
+{
+    uint32_t i, bad = 0;
+    for (i = 0; d[i]; i++) {
+        if (strchr("/%#=+*<>_[]{}~^@&$", d[i]))
+            bad++;
+        if (d[i] >= 'A' && d[i] <= 'Z' && d[i + 1u] >= 'A' && d[i + 1u] <= 'Z' &&
+            !(i >= 1u && d[i - 1u] >= 'A' && d[i - 1u] <= 'Z') && strncmp(d + i, "MIDI", 4))
+            bad++;
+    }
+    return bad;
+}
+
+static void reader(void)
+{
+    char said[2048];
+    uint32_t fl = 0;
+    host_nor_erase();
+    power_cycle();
+    host_sx_out_len = 0;
+    frames(10);
+    check("no reader: nothing sent (a DAW on the port sees no bytes)", host_sx_out_len == 0u);
+    sr_hello();
+    frames(2);
+    check("HELLO: answered with the name and version", host_sx_out_len > 10u && host_sx_out[4] == 1u &&
+          !memcmp(host_sx_out + 6, APP_NAME " " APP_VERSION, sizeof(APP_NAME " " APP_VERSION) - 1u));
+    reader_alive = 1;
+    frames(30);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (on HELLO: \"%s\")\n", said);
+    check("then the whole screen: HOME, its view and values, the preset, octave, hold, run, the oscillators, C P U",
+          strstr(said, "home page, view 3 D.") && strstr(said, "rate 125 steps per second") &&
+          strstr(said, "range 60 semitones") && strstr(said, "level 70 percent") &&
+          strstr(said, "strange, factory 1") && strstr(said, "octave 0, hold off, running") &&
+          strstr(said, " oscillators") && strstr(said, "C P U ") && !strstr(said, "  "));
+    press(B_ENV);
+    frames(20);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (a page: \"%s\")\n", said);
+    check("a page: its name and values in full words (envelope page. attack ... milliseconds)",
+          strstr(said, "envelope page. attack ") && strstr(said, " milliseconds, release ") &&
+          strstr(said, "age fade 50 percent, glide ") && !sr_bad_words(said));
+    host_turn(EN_K3, 7);
+    frames(20);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (a knob: \"%s\")\n", said);
+    check("a knob: said once it settles, once (age fade 57 percent)", !strcmp(said, "age fade 57 percent") && fl == SR_NOW);
+    press(B_SEQ);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("SEQ: \"hold on\"", !strcmp(said, "hold on"));
+    press(B_SEQ);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    press(B_ARP);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    printf("  (WAVE: \"%s\")\n", said);
+    check("ARP: the WAVE page, its window and the four harmonics, the others off",
+          !strcmp(said, "wave page, harmonics 1 to 4. harmonic 1 100 percent, harmonic 2 0 percent, harmonic 3 0 "
+                        "percent, harmonic 4 0 percent. the others off"));
+    host_turn(EN_K2, 40);
+    frames(20);
+    host_turn(EN_SELECT, 1);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    printf("  (SELECT on WAVE: \"%s\")\n", said);
+    check("WAVE: the knob (harmonic 2 40 percent), then SELECT: harmonics 5 to 8",
+          strstr(said, "harmonic 2 40 percent") && strstr(said, "harmonics 5 to 8"));
+    {
+        char d[SPK_D];
+        d[0] = 0;
+        spk_page(d, sizeof d);
+        check("the WAVE page read on H5-H8: the others that sound (also harmonic 1 ..., harmonic 2 40 percent)",
+              strstr(d, "harmonics 5 to 8.") && strstr(d, ". also harmonic 1 100 percent, harmonic 2 40 percent"));
+    }
+    host_turn(EN_SELECT, -1);
+    host_turn(EN_K2, -40);
+    frames(20);
+    press(B_EDIT);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    host_turn(EN_K1, 3);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    printf("  (a coefficient: \"%s\")\n", said);
+    check("EDIT: a coefficient's knob (coefficient A plus or minus a number)",
+          !strncmp(said, "coefficient A ", 14) && (strstr(said, " plus ") || strstr(said, " minus ")) &&
+          !sr_bad_words(said));
+    press(B_EDIT);
+    frames(4);
+    sr_heard(said, sizeof said, 0);
+    printf("  (EDIT 2: \"%s\")\n", said);
+    check("EDIT 2: at once, in parts: E, L, the equations in words",
+          strstr(said, "edit 2 page. coefficient E ") && strstr(said, ", Lyapunov exponent ") &&
+          strstr(said, "X equals sine of A times Y") && strstr(said, "Z equals E times sine of X.") &&
+          strstr(said, " | "));
+    host_turn(EN_K1, 2);                         /* E: L measuring, then measured once E rests */
+    frames(40);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (E turned, L measured: \"%s\")\n", said);
+    check("EDIT 2: E turned, then L said once measured (after it, not cutting in)",
+          !strncmp(said, "coefficient E plus ", 19) && strstr(said, " | Lyapunov exponent ") &&
+          !strstr(said, "measuring") && fl == 0u);
+    press(B_HOME);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    press(B_HOME);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("HOME on HOME: the next view (view X Y)", !strcmp(said, "view X Y"));
+    {
+        uint32_t pkt, got = 0;
+        drain_out();
+        press(B_HOME);
+        render(CTL);
+        while (host_midi_out(&pkt))
+            got |= ((pkt >> 8) & 0xF0u) == 0xB0u && ((pkt >> 16) & 0x7Fu) == 85u;
+        check("the view: its CC (85) sent, as every knob's", got);
+        press(B_HOME);
+        press(B_HOME);
+        press(B_HOME);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+    }
+    press(B_HOME);
+    press(B_HOME);
+    press(B_HOME);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    host_turn(EN_PRESET, 1);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("PRESETS: \"factory 2 loaded\"", !strcmp(said, "factory 2 loaded"));
+    {
+        static const uint8_t WHERE[4] = {0x7D, 0x53, 0x52, 3};
+        fm1_in.notes = 1u << 12;
+        render(CTL);
+        host_sysex_in(WHERE, sizeof WHERE);
+        frames(30);
+        sr_heard(said, sizeof said, 0);
+        printf("  (WHERE: \"%s\")\n", said);
+        check("WHERE: the whole screen again, with the note playing",
+              strstr(said, "home page, view 3 D.") && strstr(said, "strange, factory 2") && strstr(said, "playing F 4, ") &&
+              !sr_bad_words(said));
+        fm1_in.notes = 0;
+        quiet();
+    }
+    press(B_SAVE);
+    frames(10);
+    sr_heard(said, sizeof said, 0);
+    printf("  (SAVE: \"%s\")\n", said);
+    check("SAVE: the screen said (the slot, empty, the controls)",
+          strstr(said, "save the sound to user 1, empty. presets knob: the slot, save: store") != 0);
+    host_turn(EN_PRESET, 2);
+    frames(30);
+    sr_heard(said, sizeof said, 0);
+    check("SAVE: the slot as it changes (user 3, empty)", !strcmp(said, "user 3, empty"));
+    press(B_PLAY);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    printf("  (cancelled: \"%s\")\n", said);
+    check("SAVE cancelled: said, then the page it returns to", !strncmp(said, "cancelled. home page", 20));
+    flash_ok = 0;
+    press(B_SAVE);
+    press(B_SAVE);
+    frames(4);
+    sr_heard(said, sizeof said, &fl);            /* (said at once, KEEP: a warning is not debounced) */
+    flash_ok = 1;
+    printf("  (a failure: \"%s\")\n", said);
+    check("a failure: said at once as a warning (KEEP), on its own", strstr(said, "| user 1 save failed") &&
+          fl == SR_KEEP);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("then the page it returns to", !strncmp(said, "home page", 9));
+    flash_ok = 0;
+    hold_save();                                 /* SAVE held: the settings; no page change with it */
+    frames(2);
+    sr_heard(said, sizeof said, &fl);
+    flash_ok = 1;
+    check("SAVE held, the flash failing: \"save failed\" at once, as a warning", !strcmp(said, "save failed") &&
+          fl == SR_KEEP);
+    {   /* every page's readout and every value of every knob: no abbreviation or symbol left */
+        uint32_t p2, k, v, bad = 0;
+        uint8_t keep_page = ui.page, keep_win = wave_win;
+        for (p2 = 0; p2 < NPAGES; p2++) {
+            char d[SPK_D];
+            ui.page = (uint8_t)p2;
+            for (wave_win = 0; wave_win < (p2 == PG_WAVE ? 4u : 1u); wave_win++) {
+                d[0] = 0;
+                spk_page(d, sizeof d);
+                if (sr_bad_words(d))
+                    bad++, printf("  (page %u: \"%s\")\n", p2, d);
+                for (k = 0; k < 4u; k++) {
+                    uint32_t id = page_knob(p2, k);
+                    uint8_t keep;
+                    if (id == NONE || id >= K_COEF)
+                        continue;
+                    keep = prm[id];
+                    for (v = PRM[id].min; v <= PRM[id].max; v++) {
+                        prm[id] = (uint8_t)v;
+                        d[0] = 0;
+                        spk_label(d, sizeof d, id);
+                        spk_value(d, sizeof d, id);
+                        if (sr_bad_words(d))
+                            bad++, printf("  (%s = %u: \"%s\")\n", PRM[id].name, v, d);
+                    }
+                    prm[id] = keep;
+                }
+            }
+        }
+        ui.page = keep_page;
+        wave_win = keep_win;
+        check("every page and every value of its knobs: full words (no abbreviation or symbol)", bad == 0u);
+    }
+    {   /* the messages the screen shows, spoken */
+        static const char *const M[][2] = {
+            {"FOUND L=0.123", "found Lyapunov exponent 0.123"},
+            {"USB: MIDI ONLY (AUDIO OFF)", "U S B, MIDI only audio off"},
+            {"MIDI NOTES: ALWAYS SEMITONES", "MIDI notes, always semitones"},
+            {"RATE 1/16T", "rate sixteenth note triplets"},
+            {"ROOT C#", "root C sharp"},
+            {"OCTAVE -2", "octave minus 2"},
+            {"DEPTH +-0.250", "depth plus or minus 0.250"},
+            {"H13-H16", "harmonics 13 to 16"},
+            {"U12 SAVED", "user 12 saved"},
+            {"VELOCITY FROM Y", "velocity from Y"},
+            {"OUT AXES XYZ", "out axes X Y Z"},
+        };
+        uint32_t i, bad = 0;
+        for (i = 0; i < sizeof M / sizeof M[0]; i++) {
+            char d[200];
+            d[0] = 0;
+            spk(d, sizeof d, M[i][0]);
+            if (strcmp(d, M[i][1]))
+                bad++, printf("  (\"%s\": \"%s\")\n", M[i][0], d);
+        }
+        check("messages spoken (found L, U S B, sync rates, notes, signs, harmonics, presets, axes)", bad == 0u);
+    }
+    host_sx_out_len = 0;
+    sr_heard(said, sizeof said, 0);
+    reader_alive = 0;
+    frames(400);                                 /* 6.4 s without a HELLO: the reader is gone */
+    {
+        uint32_t before = host_sx_out_len;
+        press(B_SEQ);
+        frames(20);
+        check("no HELLO for 5 s: the reader gone, nothing more sent", !sr_on() && host_sx_out_len == before);
+        press(B_SEQ);
+    }
+    page_to(PG_HOME);
+    frames(4);
+    quiet();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1421,6 +1721,7 @@ int main(void)
     sound();
     wave();
     usb_audio();
+    reader();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

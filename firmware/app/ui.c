@@ -407,7 +407,7 @@ static const char *const HINT[NPAGES][2] = {
     {"SPREAD: X LEFT, Y MIDDLE, Z RIGHT", "SIZE: THE TAIL  DAMP: ITS DARKNESS"},
     {"WHAT SETS THE STEPS IN SYNC", "AUTO: MIDI CLOCK WHEN IT COMES"},
     {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
-    {"SEQ: THE ATTRACTOR PLAYS MIDI", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
+    {"THE ATTRACTOR PLAYS MIDI NOTES", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
     {"", "SCREEN OUT: THE SCREEN ON USB 3-4"},          /* (line 1: the USB state, usb_text) */
     {"", "SELECT: THE FOUR THE KNOBS SET"},              /* (line 1: the four values, wave_foot) */
 };
@@ -883,6 +883,7 @@ static void ui_frame(void)
             if (ui.page == PG_HOME) {
                 prm[P_VIEW] = (uint8_t)((prm[P_VIEW] + 1u) & 3u);
                 ui.scale = 0.0f;
+                send_cc(P_VIEW);
             } else
                 page_to(PG_HOME);
         }
@@ -931,6 +932,7 @@ static void ui_frame(void)
         if ((e = panel_enc(EN_ALGO)) != 0) {
             int32_t a = (int32_t)prm[P_ALGO] + e;
             prm[P_ALGO] = (uint8_t)(a < 0 ? 0 : a > (int32_t)ALGO_MAX ? ALGO_MAX : (uint32_t)a);
+            send_cc(P_ALGO);
             msg(ALGO_MAX ? ALGO_N[prm[P_ALGO]] : "MORE ALGORITHMS: SOON");
         }
         if ((e = panel_enc(EN_PRESET)) != 0) {

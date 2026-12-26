@@ -18,6 +18,7 @@
 # APP (firmware/app/; change these with the app):
 #   app          the app on the host platform: screens, layout lint, LEDs, its record in flash, sound, MIDI
 #                (app_test.c; build/shots/)
+#   sidecar      docs/synthaccess/Attractors.json (MIDItoSpeech): as generated from the firmware, every CC it sends
 # WEB:
 #   installer    fm1pkg.js / fm1ota.js against Python and a simulated FM-1, the page assembled (web/test_web.mjs)
 #   emulator     the app to WebAssembly (web/emu/build.sh) and driven without a browser (web/emu/emu_test.mjs)
@@ -77,6 +78,10 @@ scrout_ref() {                           # the reference decoder on the app test
         echo "$r" | grep -Eq "^[2-9][0-9]* whole frames"
 }
 run "screen stream: the reference decoder (tools/scrout_decode.py) reads the app test's capture" scrout_ref
+
+$CC $APP_FLAGS -o "$OUT/gen_synthaccess" tools/gen_synthaccess.c -lm
+run "MIDItoSpeech sidecar: current, every CC the firmware sends, in the screen's words" python3 tests/synthaccess_check.py \
+    "$OUT/gen_synthaccess" docs/synthaccess/Attractors.json firmware/app/params.c
 
 # ---------------------------------------------------------------- sanitizers
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
