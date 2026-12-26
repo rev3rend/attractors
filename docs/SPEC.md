@@ -386,4 +386,6 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
     SPLINE by default.
 13. **Delay and a longer reverb** (built 2026-12-26): Solinaesque's stereo / ping-pong delay up to 1 s with SYNC, on
     DELAY and DELAY 2 (FX again), kept by presets; the reverb's lines int16 (room for the delay: the pool 383 of
-    391 KB) and SIZE up to a 60 s tail. To measure on the unit: the delay's and the reverb's CPU at DEPTH 64.
+    391 KB) and SIZE up to a 60 s tail. Measured on the unit (2026-12-26, CLIFFORD at DEPTH 64, 128 oscillators,
+    the readings steady over 20 s): dry 49 %, REVERB on 57 %, DELAY on 60 %, both 60 %; no shedding. At 192
+    oscillators (~70 % dry) both effects would pass the 80 % mark: shedding takes a few of the oldest states.
