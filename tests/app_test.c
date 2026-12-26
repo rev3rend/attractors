@@ -795,6 +795,392 @@ static void sound(void)
     quiet();
 }
 
+/* the USB audio input (usb.c, Felucca's) fed by the app (sound.c snd_usb_tap): a simulated host takes a packet a ms
+ * (44 / 45 frames, +-1 to hold the ring) while the renders run in halves, as audio.c and TIMER5 do on the unit */
+#define UH_MAX (2u * 44100u)
+static uint32_t uh_got[UH_MAX];                          /* the frames the host received (L | R << 16) */
+static uint32_t uh_34[UH_MAX];                           /* ... their channels 3 | 4 << 16 */
+static uint32_t uh_n;
+static int32_t uh_out[2u * UH_MAX];                     /* what the codec got, in the same time */
+static uint32_t uh_out_n;
+static void usb_run(uint32_t halves)
+{
+    static uint64_t rendered, taken_ms;
+    uint32_t h, k;
+    for (h = 0; h < halves; h++) {
+        uac_render_start();
+        host_render(uh_out + 2u * uh_out_n, HALF_FRAMES);
+        uh_out_n += HALF_FRAMES;
+        rendered += HALF_FRAMES;
+        while (taken_ms < rendered * 1000u / 44100u) {  /* the host's 1 ms frames in that time */
+            uint32_t d[64 * UA_W], n = uac_packet(d);
+            for (k = 0; k < n && uh_n < UH_MAX; k++) {
+                uh_got[uh_n] = d[k * UA_W];
+                uh_34[uh_n++] = UA_W > 1u ? d[k * UA_W + 1u] : 0u;
+            }
+            taken_ms++;
+        }
+    }
+}
+static void uh_start(void)                              /* a host selects alt 1 and reads */
+{
+    usb.up = 1;
+    usb.config = 1;
+    uac_stream(1);
+    uac.flowing = 1;
+    uh_n = uh_out_n = 0;
+}
+static int16_t uh_l(uint32_t i) { return (int16_t)(uh_got[i] & 0xFFFFu); }
+static int16_t uh_r(uint32_t i) { return (int16_t)(uh_got[i] >> 16); }
+static double uh_rms(uint32_t from)                     /* the stream's left RMS from frame from on */
+{
+    double e = 0;
+    uint32_t i;
+    for (i = from; i < uh_n; i++)
+        e += (double)uh_l(i) * uh_l(i);
+    return uh_n > from ? sqrt(e / (uh_n - from)) : 0.0;
+}
+static int32_t uh_peak(uint32_t from)                   /* the stream's left peak from frame from on */
+{
+    int32_t pk = 0;
+    uint32_t i;
+    for (i = from; i < uh_n; i++)
+        if (abs(uh_l(i)) > pk)
+            pk = abs(uh_l(i));
+    return pk;
+}
+static void frames(uint32_t n)
+{
+    while (n--)
+        host_frame();
+}
+static void master(uint32_t v)                          /* the MASTER pot, read and settled */
+{
+    host_adc[FM1_ADC_MASTER] = v;
+    frames(400);
+}
+static int32_t cpeak(uint32_t from)                     /* the codec's peak (both channels) from frame from on */
+{
+    return uh_out_n > from ? peak(uh_out + 2u * from, uh_out_n - from) : 0;
+}
+
+/* a decoder as a computer's would be (docs/SCREEN_STREAM.md), from the host's words alone: find a block's sync, check
+ * the header and the Fletcher-32 (plain mod 65535 here, not the firmware's folds), draw its half from the palette */
+static uint16_t dec_img[240 * 240];
+static uint16_t dec_w[2][UH_MAX];
+/* 1-bit (FELUCCA_SCROUT_BITS 1, version 2): a block of 1838 words a half, the colours of 0 and 1, 16 pixels a word */
+static int dec_half(const uint16_t *w, uint32_t n, uint32_t from, uint32_t want_half, uint32_t *frame, uint32_t *at)
+{
+    uint32_t p, i;
+    for (p = from; p + SO_BLOCK <= n; p++) {
+        uint32_t s1 = 0, s2 = 0;
+        if (w[p] != 0x464Du || w[p + 1] != 0x3120u || w[p + 2] != 0x5343u || w[p + 3] != 0x524Eu)
+            continue;
+        if (w[p + 4] != (2u << 8 | want_half) || w[p + 6] != 120u * want_half || w[p + 7] != 120u)
+            continue;
+        for (i = 4; i < 1810u; i++) {
+            s1 = (s1 + w[p + i]) % 65535u;
+            s2 = (s2 + s1) % 65535u;
+        }
+        if (w[p + 1810] != s1 || w[p + 1811] != s2)
+            continue;
+        for (i = 0; i < 1800u; i++) {
+            uint32_t word = w[p + 10 + i], k;
+            for (k = 0; k < 16u; k++)
+                dec_img[(120u * want_half + i / 15u) * 240u + (i % 15u) * 16u + k] = w[p + 8 + ((word >> (15 - k)) & 1u)];
+        }
+        *frame = w[p + 5];
+        *at = p;
+        return 1;
+    }
+    return 0;
+}
+
+static uint16_t ss_expect(uint16_t c)                  /* the rule: a fifth of the way from the background to white */
+{
+    uint32_t lb = so_lum(so_token(0));
+    return so_lum(c) > lb + (255u - lb) / 5u ? (uint16_t)FELUCCA_SCROUT_FG : so_token(0);
+}
+
+static void ss_words(void)                             /* the capture's channels 3 and 4 as words */
+{
+    uint32_t i;
+    for (i = 0; i < uh_n; i++) {
+        dec_w[0][i] = (uint16_t)(uh_34[i] & 0xFFFFu);
+        dec_w[1][i] = (uint16_t)(uh_34[i] >> 16);
+    }
+}
+
+static void ss_capture(uint32_t halves)
+{
+    uh_n = uh_out_n = 0;
+    usb_run(halves);
+    ss_words();
+}
+
+static void ss_mid_block(void)                         /* a fresh capture, run on to the middle of a block begun in it */
+{
+    uint32_t f = so.frame;
+    uh_n = uh_out_n = 0;
+    while (so.frame == f)
+        usb_run(1);
+    while (so.pos < 600u)
+        usb_run(1);
+}
+
+static int ss_frame(uint32_t want, uint16_t *img)      /* frame want (both halves) from the capture into img */
+{
+    uint32_t a = 0, f = 0, got = 0, h;
+    for (h = 0; h < 2u; h++)
+        for (a = 0; dec_half(dec_w[h], uh_n, a, h, &f, &a); a++)
+            if (f == (want & 0xFFFFu)) {
+                memcpy(img + 120u * 240u * h, dec_img + 120u * 240u * h, 120u * 240u * sizeof *img);
+                got++;
+                break;
+            }
+    return got == 2u;
+}
+
+static void screen_stream(void)
+{
+    static uint16_t before[240 * 240], img[240 * 240];
+    uint32_t i, f0 = 0, f1 = 0, a0 = 0, a1 = 0, f0b = 0, a0b = 0, same = 0, ones = 0, ok0, ok1, fr;
+    prm[P_SCROUT] = 1;                                 /* SCREEN OUT (off by default) */
+    frames(4);                                          /* the page drawn into the copy */
+    ss_capture(60);                                     /* 7 680 frames: four blocks and more */
+    {   /* the capture as a 4-channel WAV, for tools/scrout_decode.py (run_tests.sh decodes it) */
+        FILE *f = fopen("build/screen_stream.wav", "wb");
+        uint32_t bytes = uh_n * 8u, v;
+        if (f) {
+            fwrite("RIFF", 1, 4, f);
+            v = 36u + bytes; fwrite(&v, 4, 1, f);
+            fwrite("WAVEfmt ", 1, 8, f);
+            v = 16; fwrite(&v, 4, 1, f);
+            v = 1u | 4u << 16; fwrite(&v, 4, 1, f);                 /* PCM, 4 channels */
+            v = 44100; fwrite(&v, 4, 1, f);
+            v = 44100u * 8u; fwrite(&v, 4, 1, f);
+            v = 8u | 16u << 16; fwrite(&v, 4, 1, f);                /* block 8 bytes, 16-bit */
+            fwrite("data", 1, 4, f);
+            fwrite(&bytes, 4, 1, f);
+            for (i = 0; i < uh_n; i++) {
+                fwrite(&uh_got[i], 4, 1, f);
+                fwrite(&uh_34[i], 4, 1, f);
+            }
+            fclose(f);
+        }
+    }
+    ok0 = (uint32_t)dec_half(dec_w[0], uh_n, 0, 0, &f0, &a0);
+    ok1 = (uint32_t)dec_half(dec_w[1], uh_n, 0, 1, &f1, &a1);
+    check("screen stream (1-bit): both halves found by sync, version 2 header and checksum", ok0 && ok1);
+    check("screen stream: a frame's halves side by side (same sample, frame)", a0 == a1 && f0 == f1);
+    check("screen stream: the next block 1838 samples on (24 a second), frame + 1",
+          dec_half(dec_w[0], uh_n, a0 + 1u, 0, &f0b, &a0b) && a0b == a0 + 1838u && f0b == ((f0 + 1u) & 0xFFFFu));
+    for (i = 0; i < 240u * 240u; i++) {
+        same += dec_img[i] == ss_expect(host_fb[i]);
+        ones += dec_img[i] != so_token(0);
+    }
+    printf("   (screen: %u of 57600 pixels as the rule says, %u lit)\n", same, ones);
+    check("screen stream: every pixel 1 or 0 as its colour's brightness says (a fifth of the way to white)",
+          same == 240u * 240u && ones > 2000u && ones < 30000u);
+    check("screen stream: the colours sent: 0 the background, 1 FELUCCA_SCROUT_FG",
+          dec_w[1][a1 + 8u] == so_token(0) && dec_w[1][a1 + 9u] == (uint16_t)FELUCCA_SCROUT_FG &&
+          so_token(0) == T_BG && dec_w[1][a1 + 9u] != dec_w[1][a1 + 8u]);
+    host_png("build/shots/screen_stream_panel.png");
+    memcpy(before, host_fb, sizeof before);
+    memcpy(host_fb, dec_img, sizeof host_fb);
+    host_png("build/shots/screen_stream_decoded.png");
+    memcpy(host_fb, before, sizeof host_fb);
+    dec_w[0][a0 + 500u] ^= 0x0100u;                     /* one pixel changed in transit: the checksum says so */
+    check("screen stream: one damaged word fails the checksum", !dec_half(dec_w[0], a0 + 1838u, a0, 0, &f0b, &a0b));
+
+    /* tear-free: the frame being sent when the screen changes is the screen before it, whole; the next one after */
+    ss_mid_block();
+    fr = so.frame;
+    lcd_fill(0, 0, 240, 240, 0xFFFFu);                  /* (the copy all 1, as the panel will be white) */
+    usb_run(40);
+    ss_words();
+    for (i = 0, same = 1; ss_frame(fr, img) && i < 240u * 240u; i++)
+        same &= img[i] == ss_expect(before[i]);
+    check("tear-free: the frame sent while the screen changed is the screen before it, whole",
+          i == 240u * 240u && same);
+    for (i = 0, same = 1; ss_frame(fr + 1u, img) && i < 240u * 240u; i++)
+        same &= img[i] == (uint16_t)FELUCCA_SCROUT_FG;
+    check("  and the next frame the screen after it", i == 240u * 240u && same);
+    ss_mid_block();
+    fr = so.frame;
+    lcd_fill(0, 0, 240, 240, so_token(0));              /* (the copy all 0 ...) */
+    so_busy = 1;                                        /* (... and still being written when the next block starts) */
+    usb_run(40);
+    so_busy = 0;
+    ss_words();
+    for (i = 0, same = 1; ss_frame(fr + 1u, img) && i < 240u * 240u; i++)
+        same &= img[i] == (uint16_t)FELUCCA_SCROUT_FG;
+    check("tear-free: a block starting mid-write sends the last snapshot again (never a half-written one)",
+          i == 240u * 240u && same);
+    app_redraw = 1;                                     /* (the panel again) */
+    frames(2);
+
+    prm[P_SCROUT] = 0;
+    frames(1);
+    uh_n = uh_out_n = 0;
+    usb_run(20);
+    for (i = 1024u; i < uh_n && !uh_34[i]; i++)      /* (after what the ring held at the switch, ~3 ms) */
+        ;
+    check("screen stream off: channels 3-4 send 0", i == uh_n && uh_n > 2000u);
+    prm[P_SCROUT] = 1;
+    app_redraw = 0;
+    frames(1);
+    check("screen stream on again: a full redraw asked for", so_on);
+    prm[P_SCROUT] = 0;
+    frames(1);
+}
+
+static void usb_audio(void)
+{
+    uint32_t i, j, first = 0, same = 1, w0;
+    int32_t pk;
+    char b[32];
+    host_nor_erase();
+    power_cycle();
+    check("USB: OUTPUT BOTH, SCREEN OUT off by default", prm[P_OUTPUT] == OUT_BOTH && prm[P_SCROUT] == 0u && !so_on);
+    master(1023);
+    check("USB: no host, no stream", !uac.feed);
+    prm[P_RVMIX] = 30;                                  /* (the reverb on: the stream is after it) */
+    fm1_in.notes = 1u;                                  /* a held note: sound all through */
+    w0 = ua_w;                                          /* no host: nothing written, nothing computed */
+    uac_render_start();
+    host_render(buf, HALF_FRAMES);
+    check("USB: the ring untouched while no host records", ua_w == w0 && !uac.feed);
+
+    uh_start();
+    usb_run(400);                                       /* ~1.16 s */
+    usb_text(b, sizeof b);
+    check("USB: OUTPUT's footer says RECORDING while a host records", str_eq(b, "USB: RECORDING"));
+    for (i = 0; i < uh_n && !uh_got[i]; i++)
+        ;
+    first = i;
+    for (j = 0; j < uh_out_n && uh_out[2u * j] == 0 && uh_out[2u * j + 1u] == 0; j++)
+        ;
+    for (i = first; i < uh_n && j < uh_out_n; i++, j++)
+        if (uh_l(i) != uh_out[2u * j] || uh_r(i) != uh_out[2u * j + 1u])
+            same = 0;
+    check("USB: full MASTER pot: the codec's samples (reverb and all), frame for frame", same && uh_n - first > 30000u);
+    check("USB: no glitch (no underrun, overrun or empty frame)", !uac.underruns && !uac.overruns && !uac.missed);
+    check("USB: the ring's fill stays in its band", uac.fill_lo >= UA_LO - 45u && uac.fill_hi <= UA_HI + HALF_FRAMES);
+    page_to(PG_OUT);                                    /* (the OUTPUT page on screen for the stream) */
+    frames(2);
+    screen_stream();
+    set_coefs(1000, 0, 0, 0, 0);                        /* (a fixed point, one state, no reverb: a steady level) */
+    prm[P_DEPTH] = 1;
+    prm[P_FADE] = 0;
+    prm[P_LDEPTH] = 0;
+    prm[P_RVMIX] = 0;
+    usb_run(400);
+    uh_n = uh_out_n = 0;
+    usb_run(400);
+    {   /* (RMS over ~1 s: the three sines beat, ~10 Hz) */
+        double lvl = uh_rms(uh_n / 8u), now;
+        master(0);                                      /* the pot down: the speaker silent, the host still gets it */
+        uh_n = uh_out_n = 0;
+        usb_run(400);
+        now = uh_rms(uh_n / 8u);
+        check("USB: MASTER pot at 0 silences the codec", cpeak(2048u) == 0);
+        check("USB: ... not the stream: the same level (RMS +-3 %)", lvl > 1000.0 && fabs(now - lvl) * 33.0 < lvl);
+    }
+    master(1023);
+
+    prm[P_OUTPUT] = OUT_INTERNAL;                       /* OUTPUT INTERNAL: the host gets silence (the stream runs) */
+    uh_n = uh_out_n = 0;
+    usb_run(100);
+    for (i = 1024u, pk = 0; i < uh_n; i++)              /* (after what the ring held at the switch, ~3 ms) */
+        pk |= (int32_t)uh_got[i];
+    check("OUTPUT INTERNAL: the stream silent, the codec plays", pk == 0 && uh_n > 4000u && cpeak(2048u) > 1000);
+    prm[P_OUTPUT] = OUT_USB;                            /* OUTPUT USB: the speaker silent at full MASTER */
+    uh_n = uh_out_n = 0;
+    usb_run(100);
+    check("OUTPUT USB: the codec silent at full MASTER, the stream plays", cpeak(2048u) == 0 && uh_peak(1024u) > 1000);
+    prm[P_OUTPUT] = OUT_BOTH;
+    fm1_in.notes = 0;
+    prm[P_RVMIX] = 0;
+
+    uac.underruns += 3;                                 /* a glitch shows as a count */
+    usb_text(b, sizeof b);
+    check("USB: glitches show as RECORDING !n", str_eq(b, "USB: RECORDING !3"));
+    frames(4);
+    host_png("build/shots/output_usb.png");
+    check("layout: OUTPUT with USB: RECORDING !3, nothing cut", host_clipped == 0u);
+    uac_stream(0);                                      /* the host stops */
+    uac.flowing = 0;
+    usb_run(4);
+    usb_text(b, sizeof b);
+    check("USB: NOT RECORDING when the host stops", str_eq(b, "USB: NOT RECORDING") && !uac.feed);
+    uac.underruns = 0;
+
+    /* the OUTPUT page: K1 OUTPUT, K2 SCREEN OUT; SAVE held keeps them */
+    host_nor_erase();
+    power_cycle();
+    page_to(PG_OUT);
+    frames(1);
+    host_turn(EN_K1, -1);
+    host_turn(EN_K2, 1);
+    frames(2);
+    check("OUTPUT: K1 BOTH -> USB, K2 SCREEN OUT on", prm[P_OUTPUT] == OUT_USB && prm[P_SCROUT] == 1u && so_on);
+    host_turn(EN_K1, -9);
+    frames(1);
+    check("OUTPUT: clamped at INTERNAL", prm[P_OUTPUT] == OUT_INTERNAL);
+    host_turn(EN_K1, 9);
+    frames(1);
+    check("OUTPUT: clamped at BOTH", prm[P_OUTPUT] == OUT_BOTH);
+    host_turn(EN_K1, -1);
+    frames(1);
+    {
+        uint8_t keep_out = prm[P_OUTPUT], keep_scr = prm[P_SCROUT];
+        int r = data_save();
+        power_cycle();
+        check("OUTPUT, SCREEN OUT: stored with the settings, back at power-on",
+              r == 0 && prm[P_OUTPUT] == keep_out && prm[P_SCROUT] == keep_scr && so_on);
+    }
+    prm[P_SCROUT] = 0;
+    frames(1);
+    so_set_on(0);
+
+    /* the safe mode: HOME held 0.5 s within 3 s of power-on -> the plain MIDI device until power-off */
+    host_nor_erase();
+    power_cycle();
+    usb.up = 0;                                         /* (detached: the switch has no SIE to turn off here) */
+    usb.config = 1;
+    host_press(B_HOME, 1);
+    frames(40);
+    host_press(B_HOME, 0);
+    frames(2);
+    page_to(PG_OUT);
+    frames(2);
+    usb_text(b, sizeof b);
+    check("safe mode: HOME held at power-on: the plain MIDI device", !usb_uac_on && !usb.config && !uac.alt);
+    check("safe mode: said, and shown (USB: MIDI ONLY)", str_eq(b, "USB: MIDI ONLY") && str_eq(ui.msg, "USB: MIDI ONLY (AUDIO OFF)"));
+    host_png("build/shots/output_safe.png");
+    {   /* every message whole in the top bar (MSG_W), the longest of each kind */
+        static const char *const M[] = {"USB: MIDI ONLY (AUDIO OFF)", "MIDI NOTES: ALWAYS SEMITONES", "MORE ALGORITHMS: SOON",
+                                        "MIDI NOTES OFF", "SETTINGS SAVED", "FOUND L=12.345", "U32 SAVE FAILED", "F16 LOADED", "LFO TARGET: SOON"};
+        uint32_t k, ok = 1;
+        for (k = 0; k < sizeof M / sizeof M[0]; k++)
+            ok &= text_w(&AF_S, M[k]) <= MSG_W;
+        check("messages: each whole in the top bar (none cut)", ok);
+    }
+    usb_uac_switch(1);
+    power_cycle();
+    frames(220);                                        /* past the window */
+    host_press(B_HOME, 1);
+    frames(40);
+    host_press(B_HOME, 0);
+    frames(2);
+    check("safe mode: HOME held later: nothing but HOME, the audio stays", usb_uac_on && !str_eq(ui.msg, "USB: MIDI ONLY (AUDIO OFF)"));
+    usb.up = 1;
+    usb.config = 1;
+    host_nor_erase();
+    power_cycle();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -804,6 +1190,7 @@ int main(void)
     controls();
     storage();
     sound();
+    usb_audio();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

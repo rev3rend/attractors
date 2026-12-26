@@ -20,6 +20,9 @@
 #define AREA_H 160
 #define STRIP_H 80
 #define FOOT_Y 198
+#define MSG_W 232u              /* a message's room in the top bar */
+#define HOME_HOLD_MS 500u        /* HOME held this long within SAFE_WINDOW_MS of power-on: the safe mode */
+#define SAFE_WINDOW_MS 3000u
 #define FOOT_H 42
 #define ROW_Y 58                 /* the pages' four rows: from here, 35 px each, 146 px wide */
 #define ROW_H 35
@@ -42,6 +45,8 @@ static struct {
     uint32_t msg_until;
     uint32_t save_t0;
     uint8_t save_down, save_long, save_slot;
+    uint32_t boot_ms, home_t0;   /* power-on (ui_init), HOME's press: the safe mode's window */
+    uint8_t home_down, home_long;
     float scale, mini_scale;     /* the view's fit, smoothed */
     uint32_t coef_sig, coef_t;   /* the coefficients' last change (the Lyapunov estimate waits) */
     int16_t px[TRAIL], py[TRAIL];
@@ -201,15 +206,16 @@ static void draw_top(void)
 {
     char b[24], *p;
     cv_begin(240, TOP_H, T_SURF);
-    cv_text_fit(4, 4, &AF_S, ALGO_N[prm[P_ALGO] <= ALGO_MAX ? prm[P_ALGO] : 0], T_THEME, T_SURF, 76);
-    if (msg_on())
-        cv_text_fit(84, 4, &AF_S, ui.msg, T_ACCENT, T_SURF, 108);
-    else {
-        p = preset_name(b, prm[P_PRESET]);
-        if (prm[P_PRESET] != PRE_NONE && edited())
-            cat(p, " EDITED");
-        cv_text_fit(84, 4, &AF_S, b, T_TEXT, T_SURF, 108);
+    if (msg_on()) {                              /* a message (2 s) has the whole bar: MSG_W, every one fits */
+        cv_text_fit(4, 4, &AF_S, ui.msg, T_ACCENT, T_SURF, MSG_W);
+        cv_blit(0, 0);
+        return;
     }
+    cv_text_fit(4, 4, &AF_S, ALGO_N[prm[P_ALGO] <= ALGO_MAX ? prm[P_ALGO] : 0], T_THEME, T_SURF, 76);
+    p = preset_name(b, prm[P_PRESET]);
+    if (prm[P_PRESET] != PRE_NONE && edited())
+        cat(p, " EDITED");
+    cv_text_fit(84, 4, &AF_S, b, T_TEXT, T_SURF, 108);
     p = cat(b, "CPU ");
     cat(unum(p, cpu_pct()), "%");
     cv_text_r(236, 4, &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID, T_SURF);
@@ -273,9 +279,48 @@ static void knob_value(uint32_t id, char *b)
         prm_text(b, id);
 }
 
+#if FELUCCA_UAC
+static uint32_t usb_glitches(void)               /* glitches since the computer started recording (usb.c's counts) */
+{
+    static uint32_t starts = 0xFFFFFFFFu, base;
+    uint32_t all = uac.underruns + uac.overruns + uac.missed;
+    if (uac.starts != starts) {
+        starts = uac.starts;
+        base = all;
+    }
+    return all - base;
+}
+#endif
+
+/* the USB state, the OUTPUT page's footer: "USB: MIDI ONLY" (the safe mode), "USB: RECORDING" ("USB: RECORDING !n":
+ * n glitches), "USB: NOT RECORDING" (as Wavegrains) */
+static void usb_text(char *b, unsigned max)
+{
+#if FELUCCA_UAC
+    if (!usb_uac_on)
+        str_cpy(b, "USB: MIDI ONLY", max);
+    else if (uac.alt && uac.flowing) {
+        uint32_t g = usb_glitches();
+        char *e = cat(b, "USB: RECORDING");      /* (max: 14 + " !" + 10 digits fits the callers' 32) */
+        (void)max;
+        if (g)
+            unum(cat(e, " !"), g);
+    } else
+        str_cpy(b, "USB: NOT RECORDING", max);
+#else
+    str_cpy(b, "USB AUDIO: NOT IN THIS BUILD", max);
+#endif
+}
+
 static uint32_t sig_foot(void)
 {
     uint32_t h = hmix(2166136261u, ui.page), k;
+    if (ui.page == PG_OUT) {
+        char b[32];
+        usb_text(b, sizeof b);
+        for (k = 0; b[k]; k++)
+            h = hmix(h, (uint8_t)b[k]);
+    }
     if (ui.page == PG_HOME)
         for (k = 0; k < 4u; k++)
             h = hmix(h, knob_sig(page_knob(PG_HOME, k)));
@@ -295,7 +340,7 @@ static const char *const HINT[NPAGES][2] = {
     {"WHAT SETS THE STEPS IN SYNC", "AUTO: MIDI CLOCK WHEN IT COMES"},
     {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
     {"SEQ: THE ATTRACTOR PLAYS MIDI", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
-    {"USB AUDIO, SCREEN OUT: SOON", "MAX VOICES: THE SINES AT MOST"},
+    {"", "SCREEN OUT: THE SCREEN ON USB 3-4"},          /* (line 1: the USB state, usb_text) */
 };
 
 static void draw_foot(void)
@@ -315,6 +360,11 @@ static void draw_foot(void)
     else if (ui.page == PG_SAVE) {
         cv_text_in(0, 6, 240, &AF_S, "PRESETS: THE SLOT    SAVE: STORE", T_MID, T_BG);
         cv_text_in(0, 22, 240, &AF_S, "ANY OTHER BUTTON: CANCEL", T_MID, T_BG);
+    } else if (ui.page == PG_OUT) {
+        char u[32];
+        usb_text(u, sizeof u);
+        cv_text_in(0, 6, 240, &AF_S, u, T_TEXT, T_BG);
+        cv_text_in(0, 22, 240, &AF_S, HINT[ui.page][1], T_MID, T_BG);
     } else {
         cv_text_in(0, 6, 240, &AF_S, HINT[ui.page][0], T_MID, T_BG);
         cv_text_in(0, 22, 240, &AF_S, HINT[ui.page][1], T_MID, T_BG);
@@ -701,6 +751,22 @@ static void ui_frame(void)
     ui.last_buttons = buttons;
     ui_master();
     ui_shed();
+#if FELUCCA_SCROUT
+    so_set_on(prm[P_SCROUT]);                    /* SCREEN OUT: the screen on USB channels 3-4 */
+#endif
+#if FELUCCA_UAC
+    /* the safe mode: HOME pressed within 3 s of power-on and held 0.5 s: the plain USB MIDI device until power-off, for a
+     * computer that does not take the audio function (usb.c usb_uac_switch; as Wavegrains, Solinaesque) */
+    if (ui.home_down && panel_held(B_HOME) && !ui.home_long && fm1_ms - ui.home_t0 >= HOME_HOLD_MS) {
+        ui.home_long = 1;
+        if (ui.home_t0 - ui.boot_ms < SAFE_WINDOW_MS && usb_uac_on) {
+            usb_uac_switch(0);
+            msg("USB: MIDI ONLY (AUDIO OFF)");
+        }
+    }
+#endif
+    if (!panel_held(B_HOME))
+        ui.home_down = 0;
     midi_up_frame();
     /* SAVE: a tap opens the SAVE screen; held 1 s stores every setting */
     if (pressed & panel_mask(B_SAVE) && ui.page != PG_SAVE) {
@@ -734,6 +800,9 @@ static void ui_frame(void)
                 (void)panel_enc(k);
     } else {
         if (pressed & panel_mask(B_HOME)) {
+            ui.home_down = 1;
+            ui.home_long = 0;
+            ui.home_t0 = fm1_ms;
             if (ui.page == PG_HOME) {
                 prm[P_VIEW] = (uint8_t)((prm[P_VIEW] + 1u) & 3u);
                 ui.scale = 0.0f;
@@ -801,6 +870,7 @@ static void ui_frame(void)
 
 static void ui_init(void)
 {
+    ui.boot_ms = fm1_ms;
     ui.master_n = 0;
     ui_master();                                 /* the level before the audio starts (app_init: no burst, no gap) */
     palette_set(PAL_CHAOS);

@@ -53,8 +53,9 @@ static const uint16_t RSYNC_TICKS[15] = {384, 192, 96, 48, 36, 24, 16, 18, 12, 8
 static const char *const CLKSRC_N[3] = {"INTERNAL", "EXTERNAL", "AUTO"};
 static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
+enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
-static const char *const ALGO_N[1] = {"STRANGE.JS"};
+static const char *const ALGO_N[1] = {"STRANGE"};
 #define ALGO_MAX 0u              /* the last algorithm offered (docs/SPEC.md milestone 9 adds the book's) */
 
 static const prm_t PRM[NPRM] = {
@@ -93,7 +94,7 @@ static const prm_t PRM[NPRM] = {
     [P_NLEN] = {"LENGTH", 10, 100, 50, F_PCT, 0},
     [P_TRSIN] = {"TRS IN", 0, 1, 1, F_ENUM, ONOFF_N},
     [P_SPIN] = {"3D SPIN", 0, 100, 30, F_PCT, 0},
-    [P_OUTPUT] = {"OUTPUT", 0, 2, 0, F_ENUM, OUTPUT_N},
+    [P_OUTPUT] = {"OUTPUT", 0, 2, OUT_BOTH, F_ENUM, OUTPUT_N},
     [P_SCROUT] = {"SCREEN OUT", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_MAXV] = {"MAX VOICES", 3, MAXV_MAX, MAXV_MAX, F_INT, 0},
     [P_VIEW] = {"VIEW", 0, 3, 0, F_ENUM, VIEW_N},
@@ -124,7 +125,7 @@ static const uint8_t PRM_CC[NPRM] = {
 #define CC_SEQ 82
 #define CC_SEARCH 83
 #define CC_COEF0 108             /* A; + i for the i-th coefficient */
-#define NCOEF 8u                 /* coefficients an algorithm may have (STRANGE.JS: 5) */
+#define NCOEF 8u                 /* coefficients an algorithm may have (STRANGE: 5) */
 #define K_COEF 0x80u             /* a page's knob on coefficient i: K_COEF + i */
 #define NONE 0xFFu
 
@@ -165,7 +166,8 @@ static uint32_t page_knob(uint32_t p, uint32_t k)
 /* what is not built yet (docs/SPEC.md milestones): the screen says SOON next to it rather than pretend */
 static int prm_soon(uint32_t id)
 {
-    return id == P_OUTPUT || id == P_SCROUT;
+    (void)id;                                    /* (nothing now: every setting is built) */
+    return 0;
 }
 
 static void prm_defaults(void)

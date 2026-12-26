@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 R. Luke DuBois
-"""Find STRANGE.JS attractors for the factory presets (firmware/app/presets.c), as Sprott's search does
+"""Find STRANGE attractors for the factory presets (firmware/app/presets.c), as Sprott's search does
 (Strange Attractors, 1993, ch. 2.4 / 3.3): random coefficients A..E in -2..+2 (strange.js reset()), kept when the
 orbit stays bounded, does not settle on a fixed point or a short cycle, and its largest Lyapunov exponent (bits per
 step, the book's L) is positive. The same test the firmware runs for SEARCH (attr.c attr_search), in double here.

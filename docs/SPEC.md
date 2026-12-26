@@ -39,7 +39,7 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
 | GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound), 3D SPIN (the 3D view's rotation). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
-| ALGORITHM | Picks the algorithm (v1: STRANGE.JS; later: the book's cases and classics). The trail restarts. |
+| ALGORITHM | Picks the algorithm (v1: STRANGE; later: the book's cases and classics). The trail restarts. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
 | SELECT | Moves between the pages (and the sub-pages of EDIT and GLO). |
 | KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
@@ -66,7 +66,7 @@ every frame it changes (at the SPI's pace, ~15–20 frames/s); the rows only whe
 
 ### EDIT, EDIT 2
 
-EDIT: A..D (STRANGE.JS, −2.000..+2.000, 0.01 a detent) with bars from the middle, the small view. EDIT 2 (EDIT
+EDIT: A..D (STRANGE, −2.000..+2.000, 0.01 a detent) with bars from the middle, the small view. EDIT 2 (EDIT
 again): E, the Lyapunov exponent L of the current coefficients (measured once they rest 0.3 s: "0.308 CHAOTIC",
 "NOT CHAOTIC", "NOT BOUNDED"), the equations written out.
 
@@ -100,7 +100,7 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the SINES count is in the accent. Any
   change of the depth (DEPTH, MAX VOICES, shedding) goes one state a block, the oldest faded out for a block first.
 - **Pitch:** each axis value is mapped from the attractor's range (auto-tracked running extent; −2..+2 for
-  STRANGE.JS as in the patch's `scale -2. 2. 40 100`) to ±RANGE/2 semitones around the centre (the held key, +OCT),
+  STRANGE as in the patch's `scale -2. 2. 40 100`) to ±RANGE/2 semitones around the centre (the held key, +OCT),
   continuously (as `mtof`), or quantized to SCALE when QUANTIZE is on. Range clamp: 20 Hz..16 kHz.
 - **Level:** each sine's amplitude = LEVEL × the envelope × the age weight (AGE FADE) × 1/√(sines sounding), the sum
   soft-clipped. **Envelope:** one gate for the whole bank (ATTACK / RELEASE, asymptotic); no key and no HOLD: silent
@@ -111,7 +111,7 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   (42 KB of pool); SIZE 0..100 % is ~0.5 s .. ~10 s to -60 dB, DAMP darkens the tail, REVERB adds 0..0.35 of the wet
   to the dry, smoothed (~30 ms, no click). Off by default (REVERB 0 %); after it is turned off it runs on until its
   lines are silent (at most 24 s), then costs nothing. `app_audio_stop` cuts the tail.
-- **The algorithm (v1): STRANGE.JS**, from `strange.js`: X' = sin(A·y) − z·cos(B·x), Y' = z·sin(C·x) − cos(D·y),
+- **The algorithm (v1): STRANGE**, from `strange.js`: X' = sin(A·y) − z·cos(B·x), Y' = z·sin(C·x) − cos(D·y),
   Z' = E·sin(x); coefficients A..E in −2..+2; starts at (0, 0, 0). Iterated in fixed point or with the FPU
   (`FM1_FPU`), at control rate, never in the per-sample loop.
 - **Later algorithms** (ALGORITHM, one milestone each, from Appendix E): Sprott's polynomial maps (cases A–P: 1D–4D,
@@ -138,7 +138,7 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 - **Presets** (one record: 32 user slots × ~96 bytes): algorithm, coefficients, RATE (mode, value), RANGE, DEPTH,
   LEVEL, SCL, ENV, LFO and FX values, view. A slot written by an older version keeps its new fields at their defaults;
   damaged values clamp to their ranges.
-- **Factory presets** in flash: 16 STRANGE.JS attractors chosen with the search (a build-time tool), more from the
+- **Factory presets** in flash: 16 STRANGE attractors chosen with the search (a build-time tool), more from the
   book's Appendix F as algorithms arrive.
 - Records under the app's `APP_ID`, through `store.c`.
 
@@ -155,9 +155,20 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 
 ## USB audio
 
-- The sound to the computer over USB audio (UAC1, 44.1 kHz, 16 bit), channels 1–2, OUTPUT INTERNAL / USB / BOTH.
-- SCREEN OUT (GLO, off by default, kept by SAVE): the 1-bit screen stream on channels 3–4 (`scrout.c`,
-  `docs/SCREEN_STREAM.md`, as Blue Vocoder 1.4) for `fm1.screen~`. Never to a speaker.
+Built 2026-12-25 from Wavegrains' platform (`usb.c`, `audio.c`, `lcd.c`, `scrout.c`, the nested isochronous
+service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
+- The FM-1 as a class-compliant 4-channel USB audio source (UAC1, 44.1 kHz, 16 bit; the MIDI port as before), USB
+  product name "Attractors FM-1" (the installers find "FM-1" in it). Channels 1–2: the sound after the reverb and
+  before MASTER (the computer gets it whatever the pot does). OUTPUT (GLO, OUTPUT page): INTERNAL (the computer gets
+  silence), USB (the speaker silent), BOTH (default).
+- SCREEN OUT (off by default, kept by SAVE held): the 1-bit screen stream on channels 3–4 (`scrout.c`,
+  `docs/SCREEN_STREAM.md`; ~24 frames a second, tear-free) for `fm1.screen~` (../fm1screen). A pixel is lit when it
+  is brighter than the background by a fifth of the way to white: the text, the bars and the sounding part of the
+  trail; the dim old trail does not stream. Never send channels 3–4 to a speaker.
+- The OUTPUT page's footer says USB: RECORDING (!n: glitches), NOT RECORDING, or MIDI ONLY.
+- The safe mode: HOME pressed within 3 s of power-on and held 0.5 s: the plain USB MIDI device (no audio function)
+  until power-off, for a computer that refuses the audio device; MIDI and the update path stay.
+- Messages (2 s) take the whole top bar, so none is cut.
 
 ## MIDI CCs (in, and out with CC OUT)
 
@@ -180,15 +191,15 @@ The instrument's settings (channels, clock source, output, TRS IN, MAX VOICES) h
 
 ## Built: the skeleton (v0.1, 2026-12-25)
 
-What runs (host tests, the emulator): the whole control surface; STRANGE.JS at RATE (free or SYNC to the internal
+What runs (host tests, the emulator): the whole control surface; STRANGE at RATE (free or SYNC to the internal
 tempo or MIDI clock, INTERNAL / EXTERNAL / AUTO), the 3D / XY / XZ / YZ trail; the oscillator bank up to 64 states x
 3 sines with AGE FADE, GLIDE, SPREAD, the envelope; keys and MIDI notes (last-note priority, HOLD, OCT, CHANNEL, TRS
 IN), the note-off rules; SEARCH with the Lyapunov test (the firmware's and `tools/find_strange.py`'s agree on the
 test); the EDIT pages and L; SCL's scales; the LFO drift; 16 factory presets, 32 user slots, the SAVE screen, Program
 Change; the settings record; MIDI notes out (SEQ), CCs in and out, CLOCK OUT.
-Since: the MASTER pot, load shedding, the reverb and equal-power SPREAD (milestones 2, 6). SOON (said on screen):
-USB audio (OUTPUT), SCREEN OUT, the screen reader and the
-synthaccess file (milestones 6–8), more algorithms (milestone 9).
+Since: the MASTER pot, load shedding, the reverb and equal-power SPREAD, USB audio and SCREEN OUT (milestones 2, 6,
+7); the algorithm's name is STRANGE. Still to come: the screen reader and the synthaccess file (milestone 8), more
+algorithms (milestone 9).
 
 Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
 bank's inner loop is 10 instructions a sine a sample (`fm1_alnk0_irq`: load, multiply, shift, accumulate, two adds):
@@ -215,14 +226,14 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 ## Milestones
 
 1. **Skeleton** (done, 2026-12-25; it came with most of 3–5, see "Built"): every control wired, all pages drawn,
-   STRANGE.JS with the trail, the bank sounding, notes in and out, the records; tests and emulator screenshots.
+   STRANGE with the trail, the bank sounding, notes in and out, the records; tests and emulator screenshots.
 2. **The full bank, measured** (done, 2026-12-25): installed, measured (70 % at 192 sines), load shedding and the
    click-free resize; the MASTER pot.
 3. **Search and presets** (built in the skeleton; to try on the unit): SEARCH's time per candidate on the chip.
 4. **Pitch** (built: scales, QUANTIZE, ENV, the LFO drift; to tune by ear).
 5. **Time and MIDI out** (built: SYNC, the clock, notes out, CCs, CLOCK OUT; to try with a DAW).
 6. **Stereo:** SPREAD (equal power) and the reverb (built 2026-12-25; to measure on the unit).
-7. **USB audio:** the sound out, then SCREEN OUT.
+7. **USB audio:** the sound out, then SCREEN OUT (built 2026-12-25; to try with a computer and `fm1.screen~`).
 8. **Accessibility:** the screen reader and the synthaccess file.
 9. **More algorithms:** Sprott's maps (A–P), flows (Q–X), special cases (Y–^), classics, one at a time, each with
    its search and factory presets.

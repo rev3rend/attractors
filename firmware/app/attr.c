@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* The attractors (docs/SPEC.md "Sound"): the maps themselves, their coefficients, the history the screen draws, and
- * SEARCH. v0.1 has one algorithm, STRANGE.JS, the author's strange.js (../sources/algocomp/strange.js):
+ * SEARCH. v0.1 has one algorithm, STRANGE, the author's strange.js (../sources/algocomp/strange.js):
  *     X' = sin(A y) - z cos(B x)     Y' = z sin(C x) - cos(D y)     Z' = E sin(x)
  * with A..E in -2..+2 and the state starting at (0, 0, 0); the book's systems (Sprott, Appendix E: maps A-P, flows
  * Q-X, the special cases) come as further AL_* ids (append only: stored in presets and settings).
@@ -101,7 +101,7 @@ static FM1_FPU void attr_map(uint32_t algo, const float *c, float *s)
     s[3] = 0.0f;
 }
 
-/* the window an axis is heard in: -2 .. +2 for STRANGE.JS, as the patch's [scale -2. 2. 40 100] (values beyond
+/* the window an axis is heard in: -2 .. +2 for STRANGE, as the patch's [scale -2. 2. 40 100] (values beyond
  * extrapolate, as scale does: x and y reach +-3). The pitch is (v / ATTR_SPAN) x RANGE / 2 semitones off the centre */
 #define ATTR_SPAN 2.0f
 

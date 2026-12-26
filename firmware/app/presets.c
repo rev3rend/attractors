@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* Presets (docs/SPEC.md "What is stored"): a sound is the algorithm, its coefficients and the sound's own settings
- * (prm[0 .. NSND), params.c). 16 factory presets in flash (F01..F16: STRANGE.JS attractors found by
+ * (prm[0 .. NSND), params.c). 16 factory presets in flash (F01..F16: STRANGE attractors found by
  * tools/find_strange.py, seed 1993, with a few settings each), 32 user slots in one store record (slot 1).
  * PRESETS browses F01..F16 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
  * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record). */

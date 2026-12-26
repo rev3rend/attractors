@@ -12,8 +12,8 @@
  *   - the bank: DEPTH slots x one sine per axis, phase-continuous; a slot's pitch is a ratio (Q16) to the centre's,
  *     gliding (GLIDE), so a new key retunes the whole cloud at once; its level falls with its age (AGE FADE) and
  *     moves linearly across the block (oscbank~'s smoothing: no clicks when a slot is rewritten)
- *   - SPREAD (x left, y centre, z right), the envelope (ATTACK / RELEASE, asymptotic), the reverb (fx.c), MASTER,
- *     saturation to Q15.
+ *   - SPREAD (x left, y centre, z right), the envelope (ATTACK / RELEASE, asymptotic), the reverb (fx.c), the USB
+ *     tap (a computer recording: the sound and the screen), OUTPUT, MASTER, saturation to Q15.
  * Floats only in the per-block control (FM1_FPU); the per-sample loop is integers: a 1024-point sine table. */
 #define KEY0 53u                 /* note key 0 is F3 */
 #define NSTACK 16u
@@ -507,6 +507,29 @@ static FM1_FPU void bank_incs(uint32_t *inc, int32_t *amp_t)
     }
 }
 
+#if FELUCCA_UAC
+/* the USB audio stream (usb.c: Felucca's input, the FM-1 as a 16-bit source): the sound after the reverb, before the
+ * MASTER pot, so the computer gets it whatever the pot does to the speaker (as Wavegrains, Solinaesque); OUTPUT
+ * INTERNAL: silence. Channels 3-4 the screen (scrout.c), raw */
+#define USB_C FELUCCA_UAC_CH
+static int32_t snd_usb[USB_C * CTL];
+static __attribute__((noinline)) void snd_usb_tap(const int32_t *q, uint32_t n)
+{
+    uint32_t i;
+    int on = prm[P_OUTPUT] != OUT_INTERNAL;
+    for (i = 0; i < n; i++) {
+        int32_t l = q[2u * i], r = q[2u * i + 1u];
+        snd_usb[USB_C * i] = on ? (l > 32767 ? 32767 : l < -32767 ? -32767 : l) : 0;
+        snd_usb[USB_C * i + 1u] = on ? (r > 32767 ? 32767 : r < -32767 ? -32767 : r) : 0;
+    }
+#if USB_C == 4 && FELUCCA_SCROUT
+    so_block(&snd_usb[2], USB_C, n);             /* channels 3-4: the screen, raw: not MASTER or OUTPUT; never to a
+                                                  * speaker (full-scale data) */
+#endif
+    uac_tap(snd_usb, n);
+}
+#endif
+
 static void snd_block(int32_t *out, uint32_t n)
 {
     static uint32_t inc[DEPTH_MAX * NAX_MAX];
@@ -590,6 +613,12 @@ static void snd_block(int32_t *out, uint32_t n)
         out[2u * i + 1u] = (int32_t)(((int64_t)r * g) >> 15);
     }
     fx_block(out, n);                            /* the reverb (fx.c; nothing while it is off and silent) */
+#if FELUCCA_UAC
+    if (uac.feed)                                /* a computer records (usb.c's ring): before MASTER */
+        snd_usb_tap(out, n);
+#endif
+    if (prm[P_OUTPUT] == OUT_USB)                /* OUTPUT USB: the speaker silent */
+        master = 0;
     for (i = 0; i < 2u * n; i++) {               /* MASTER (/256), saturation */
         int32_t v = (int32_t)(((int64_t)out[i] * master) >> 8);
         out[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;

@@ -73,6 +73,10 @@ static uint32_t host_blits, host_pixels; /* drawing cost: transfers and pixels s
 static void lcd_sync(void) {}
 static void lcd_wake_now(void) {}
 static void lcd_init(void) {}
+#define FELUCCA_SCROUT_BITS 1    /* (as firmware.c) */
+#define FELUCCA_SCROUT 1         /* (as firmware.c: the screen's copy, scrout.c, kept by both calls below) */
+static void so_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c);
+static void so_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px);
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
     uint32_t i, j;
@@ -81,6 +85,7 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
             host_fb[j * 240u + i] = c;
     host_blits++;
     host_pixels += w * h;
+    so_fill(x, y, w, h, c);
 }
 static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)   /* px byte-swapped */
 {
@@ -93,6 +98,7 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
             }
     host_blits++;
     host_pixels += w * h;
+    so_blit(x, y, w, h, px);
 }
 /* the layout lint: a text or a cell (cv_rrect) that does not fit its canvas, or a text cut, counts in host_clipped
  * (the app's screens must keep it 0; host_clip_what names the last one) */
@@ -114,7 +120,9 @@ static uint32_t cv_w, cv_h;
 /* ------------------------------------------------------------ USB-MIDI --- */
 #define FELUCCA_OTA 0
 #define FELUCCA_CDC 0
-#define FELUCCA_UAC 0
+#define FELUCCA_UAC 1            /* (as firmware.c: the app feeds the USB audio input; the tests drive its ring) */
+#define FELUCCA_UAC_48K 0
+#define FELUCCA_UAC_CH 4
 static void fm1_delay_ms(uint32_t ms) { (void)ms; }
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"   /* SIE register macros (never touched here) */
 #include "usb.c"
@@ -157,6 +165,7 @@ static void host_nor_erase(void) { memset(nor, 0xFF, sizeof nor); }
 /* ------------------------------------------------------------ audio --- */
 static volatile uint32_t audio_cpu_q8;   /* (audio.c on the target; the host's renders cost nothing here) */
 #include "app.h"
+#include "scrout.c"
 #include "app.c"
 
 static void host_boot(void)              /* power-on: the app's RAM is not cleared here (a test that power-cycles
