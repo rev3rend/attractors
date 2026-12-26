@@ -4,7 +4,9 @@
  * (prm[0 .. NSND), params.c). 16 factory presets in flash (F01..F16: STRANGE attractors found by
  * tools/find_strange.py, seed 1993, with a few settings each), 32 user slots in one store record (slot 1).
  * PRESETS browses F01..F16 then the user slots that hold something; SAVE's screen (ui.c) writes a user slot.
- * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record). */
+ * The code of where the sound came from is prm[P_PRESET]: factory f, user 64 + u, 255 none (SEARCH, an older record).
+ * A sound includes WAVE's 16 harmonics (prm[P_H1 ..]): the factory presets are sines; a user slot keeps its own in
+ * users.harm[] (a record from before them loads as sines). */
 #define NFACT 16u
 #define NUSER 32u
 #define PRE_SLOT 1u              /* the store slot of the user presets (data.c: 0, the settings) */
@@ -20,7 +22,15 @@ typedef struct {
 typedef struct {
     uint8_t used[NUSER];
     preset_t p[NUSER];
+    uint8_t harm[NUSER][NHARM];  /* WAVE's harmonics (2026-12-26): appended, so a record from before is this one's
+                                  * prefix and its slots load as sines */
 } user_rec_t;
+#define USERS_V1 (sizeof(uint8_t[NUSER]) + sizeof(preset_t[NUSER]))   /* the record before harm[] */
+
+typedef struct {                 /* a sound as get / apply / capture see it: the slot and its harmonics */
+    preset_t p;
+    uint8_t harm[NHARM];
+} psound_t;
 
 static user_rec_t users;
 
@@ -50,7 +60,14 @@ static const fact_t FACT[NFACT] = {
     {{-1091, -761, 373, 1531, 1921}, 90, 60, 48, 75, 0, 0, 0},
 };
 
-static void preset_from_fact(preset_t *p, uint32_t f)   /* a factory preset in the stored form */
+static void harm_sine(uint8_t *h)                /* WAVE's default: the fundamental alone */
+{
+    uint32_t i;
+    for (i = 0; i < NHARM; i++)
+        h[i] = PRM[P_H1 + i].def;
+}
+
+static void preset_from_fact(preset_t *p, uint32_t f)   /* a factory preset in the stored form (a sine: harm_sine) */
 {
     const fact_t *F = &FACT[f % NFACT];
     uint32_t i;
@@ -68,9 +85,12 @@ static void preset_from_fact(preset_t *p, uint32_t f)   /* a factory preset in t
     p->prm[P_SCALE] = F->scale;
 }
 
-static void preset_check(preset_t *p)            /* a stored slot within range (an older version, damage) */
+static void preset_check(preset_t *p, uint8_t *h)   /* a stored slot within range (an older version, damage) */
 {
     uint32_t i;
+    for (i = 0; i < NHARM; i++)
+        if (h[i] > 100u)
+            h[i] = PRM[P_H1 + i].def;
     for (i = 0; i < NSND; i++)
         if (p->prm[i] < PRM[i].min || p->prm[i] > PRM[i].max)
             p->prm[i] = PRM[i].def;
@@ -81,64 +101,75 @@ static void preset_check(preset_t *p)            /* a stored slot within range (
 static void presets_load(void)                   /* power-on: the user slots (none, another app's: all empty) */
 {
     uint32_t i;
+    int32_t n;
     memset(&users, 0, sizeof users);
-    if (store_load(PRE_SLOT, APP_ID, &users, sizeof users) != (int32_t)sizeof users)
+    n = store_load(PRE_SLOT, APP_ID, &users, sizeof users);
+    if (n == (int32_t)USERS_V1)                  /* from before WAVE: every slot a sine */
+        for (i = 0; i < NUSER; i++)
+            harm_sine(users.harm[i]);
+    else if (n != (int32_t)sizeof users)
         memset(&users, 0, sizeof users);
     for (i = 0; i < NUSER; i++) {
         users.used[i] = users.used[i] == 1u;
         if (users.used[i])
-            preset_check(&users.p[i]);
+            preset_check(&users.p[i], users.harm[i]);
     }
 }
 
-static int preset_get(uint32_t code, preset_t *p)   /* a preset by its code: 0 when there is none */
+static int preset_get(uint32_t code, psound_t *p)   /* a preset by its code: 0 when there is none */
 {
     if (code < NFACT) {
-        preset_from_fact(p, code);
+        preset_from_fact(&p->p, code);
+        harm_sine(p->harm);
         return 1;
     }
     if (code >= PRE_USER && code < PRE_USER + NUSER && users.used[code - PRE_USER]) {
-        *p = users.p[code - PRE_USER];
+        p->p = users.p[code - PRE_USER];
+        memcpy(p->harm, users.harm[code - PRE_USER], NHARM);
         return 1;
     }
     return 0;
 }
 
-static void preset_capture(preset_t *p)          /* the sound now */
+static void preset_capture(psound_t *p)          /* the sound now */
 {
     uint32_t i;
     for (i = 0; i < PRE_NPRM; i++)
-        p->prm[i] = i < NSND ? prm[i] : 0u;
+        p->p.prm[i] = i < NSND ? prm[i] : 0u;
     for (i = 0; i < NCOEF; i++)
-        p->coef[i] = coef_m[i];
+        p->p.coef[i] = coef_m[i];
+    for (i = 0; i < NHARM; i++)
+        p->harm[i] = prm[P_H1 + i];
 }
 
 static int preset_differs(uint32_t code)          /* the sound changed since the preset was loaded (EDITED) */
 {
-    preset_t a, b;
+    psound_t a, b;
     uint32_t i;
     if (!preset_get(code, &a))
         return 1;
     preset_capture(&b);
     for (i = 0; i < NSND; i++)
-        if (a.prm[i] != b.prm[i])
+        if (a.p.prm[i] != b.p.prm[i])
             return 1;
     for (i = 0; i < NCOEF; i++)
-        if (a.coef[i] != b.coef[i])
+        if (a.p.coef[i] != b.p.coef[i])
             return 1;
-    return 0;
+    return memcmp(a.harm, b.harm, NHARM) != 0;
 }
 
 static int preset_apply(uint32_t code)            /* PRESETS, Program Change: the sound, a new attractor */
 {
-    preset_t p;
+    psound_t p;
     uint32_t i;
     if (!preset_get(code, &p))
         return 0;
     for (i = 0; i < NSND; i++)
-        prm[i] = p.prm[i];
+        prm[i] = p.p.prm[i];
     for (i = 0; i < NCOEF; i++)
-        coef_m[i] = p.coef[i];
+        coef_m[i] = p.p.coef[i];
+    for (i = 0; i < NHARM; i++)
+        prm[P_H1 + i] = p.harm[i];
     prm[P_PRESET] = (uint8_t)code;
     snd.reset_req = 1;
     snd.notes_off_req = 1;
@@ -147,9 +178,12 @@ static int preset_apply(uint32_t code)            /* PRESETS, Program Change: th
 
 static int preset_store(uint32_t u)               /* SAVE's screen: the sound into user slot u (0: saved) */
 {
+    psound_t p;
     if (u >= NUSER)
         return -1;
-    preset_capture(&users.p[u]);
+    preset_capture(&p);
+    users.p[u] = p.p;
+    memcpy(users.harm[u], p.harm, NHARM);
     users.used[u] = 1;
     if (store_save(PRE_SLOT, APP_ID, &users, sizeof users))
         return -1;

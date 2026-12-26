@@ -7,6 +7,7 @@
  * keeps sounding as a cloud that fades with age, centred on the held key; the screen draws it as it unfolds. The
  * app contract's five hooks (app.h) and the parts, in dependency order:
  *   params.c  every setting: ranges, defaults, pages, CCs, how the screen shows it
+ *   wave.c    WAVE: the bank's table as 16 harmonics (GEN10), refilled in the main loop
  *   attr.c    the attractors (v0.1: STRANGE), float on the FPU; the history ring; SEARCH (Lyapunov test)
  *   sound.c   the audio ISR: notes in, the clock, the steps, the oscillator bank, MIDI notes and CCs out
  *   presets.c factory presets (tools/find_strange.py) and the 32 user slots
@@ -25,6 +26,7 @@
 #include "attr.c"
 #include "fx.c"
 #include "sound.c"
+#include "wave.c"
 #include "presets.c"
 #include "data.c"
 #include "ui.c"

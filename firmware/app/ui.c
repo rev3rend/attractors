@@ -2,13 +2,13 @@
  * Copyright (C) 2026 R. Luke DuBois */
 /* The panel (docs/SPEC.md "Controls", "Screens"). The screen, top to bottom:
  *   TOP     0..22    the algorithm, the preset (or a message for 2 s), the CPU
- *   STATUS  22..38   OCT, HOLD, RUN / FREEZE, MIDI NOTES, CLOCK IN, the sines sounding
+ *   STATUS  22..38   OCT, HOLD, RUN / FREEZE, CLOCK IN, the sines sounding
  *   AREA    38..198  HOME: the view (the trail, two strips of 80); a page: its title and four rows, a small view;
- *                    the SAVE screen: the user slots
+ *                    WAVE: the table's cycle and 16 drawbars; the SAVE screen: the user slots
  *   FOOT    198..240 HOME: the four knobs; a page: what it does
  * The controls: SELECT turns the pages; HOME, EDIT, SCL, ENV, LFO, FX, GLO jump to theirs (HOME on HOME: the next
- * view; EDIT on EDIT: EDIT 2; GLO again: the next GLOBAL page); ARP: HOLD; PLAY: RUN / FREEZE; SEQ: MIDI NOTES; REC:
- * SEARCH; OCT- / OCT+; ALGORITHM; PRESETS; KNOB 1..4 the page's four values; SAVE tapped: the SAVE screen (PRESETS
+ * view; EDIT on EDIT: EDIT 2; GLO again: the next GLOBAL page; ARP: WAVE, where SELECT moves the window of four
+ * harmonics the knobs set, and past its ends the page); SEQ: HOLD; PLAY: RUN / FREEZE; REC: SEARCH; OCT- / OCT+; ALGORITHM; PRESETS; KNOB 1..4 the page's four values; SAVE tapped: the SAVE screen (PRESETS
  * picks the slot, SAVE stores, any other button cancels), SAVE held: every setting stored (data.c).
  * Lazy drawing by rows: a row is drawn when its signature changes, every row when the page changes or app_redraw.
  * The view and the trail: projected once a frame (FPU), drawn oldest first so the newest is on top. */
@@ -225,8 +225,7 @@ static void draw_top(void)
 static uint32_t sig_status(void)
 {
     uint32_t h = hmix(2166136261u, prm[P_OCT]);
-    h = hmix(h, (uint32_t)prm[P_HOLD] | (uint32_t)prm[P_RUN] << 1 | (uint32_t)prm[P_SEQ] << 2 |
-                (uint32_t)snd.following << 3);
+    h = hmix(h, (uint32_t)prm[P_HOLD] | (uint32_t)prm[P_RUN] << 1 | (uint32_t)snd.following << 3);
     h = hmix(h, snd.sines | (uint32_t)snd.shedding << 8);
     return h;
 }
@@ -245,7 +244,6 @@ static void draw_status(void)
     x = chip(x, b, prm[P_OCT] != 3u);
     x = chip(x, "HOLD", prm[P_HOLD]);
     x = chip(x, prm[P_RUN] ? "RUN" : "FREEZE", !prm[P_RUN]);
-    x = chip(x, "NOTES", prm[P_SEQ]);
     chip(x, "CLK", snd.following);
     cat(unum(b, snd.sines), " SINES");
     cv_text_r(236, 1, &AF_S, b, snd.shedding ? T_ACCENT : T_MID, T_BG);   /* (the accent: load shedding) */
@@ -277,6 +275,74 @@ static void knob_value(uint32_t id, char *b)
         coef_text(b, coef_m[id - K_COEF]);
     else
         prm_text(b, id);
+}
+
+/* WAVE (ARP): the title (and the window, FILLING while a new table is computed), the bank's table as one cycle, the 16
+ * drawbars (the four the knobs set in the accent, their numbers under them); the footer: the four values */
+#define WAVE_CY 58               /* the cycle: 58 .. 118 */
+#define WAVE_CH 60
+#define WAVE_BY 118              /* the drawbars: 118 .. 198 */
+#define WAVE_BH 80
+#define WAVE_BAR 56              /* a drawbar at 100 % (the window's line and numbers under it .. 80) */
+static uint32_t sig_wave(void)
+{
+    uint32_t h = hmix(2166136261u, wave_win), k;
+    for (k = 0; k < NHARM; k++)
+        h = hmix(h, prm[P_H1 + k]);
+    h = hmix(h, (uint32_t)snd.wt | (uint32_t)snd.wt_req << 4 | (uint32_t)wv.busy << 8);
+    return hmix(h, wv.fills);
+}
+
+static void wave_range(char *b)                  /* "H5-H8" */
+{
+    unum(cat(unum(cat(b, "H"), 4u * wave_win + 1u), "-H"), 4u * wave_win + 4u);
+}
+
+static void draw_wave(void)
+{
+    const int16_t *t = wave_table_now();
+    char b[16];
+    uint32_t k;
+    int32_t x, y, py = 0;
+    cv_begin(240, ROW_Y - AREA_Y, T_BG);
+    cv_text(4, 2, &AF_M, "WAVE", T_THEME);
+    wave_range(b);
+    cv_text_r(236, 6, &AF_S, wv.busy ? "FILLING" : b, wv.busy ? T_ACCENT : T_MID, T_BG);
+    cv_blit(0, AREA_Y);
+    cv_begin(240, WAVE_CH, T_BG);
+    cv_rect(4, WAVE_CH / 2, 232, 1, T_LINE);
+    for (x = 0; x < 232; x++) {
+        y = WAVE_CH / 2 - (int32_t)t[(uint32_t)x * (1u << SINE_BITS) / 232u] * 26 / 32768;
+        if (x)
+            cv_line(3 + x, py, 4 + x, y, T_THEME);
+        py = y;
+    }
+    cv_blit(0, WAVE_CY);
+    cv_begin(240, WAVE_BH, T_BG);
+    for (k = 0; k < NHARM; k++) {
+        int32_t bx = 4 + (int32_t)k * 29 / 2, lv = (int32_t)prm[P_H1 + k] * WAVE_BAR / 100;
+        int sel = k / 4u == wave_win;            /* (the knobs' four: the accent) */
+        cv_rect(bx, 2, 10, WAVE_BAR, T_RAISE);
+        cv_rect(bx, 2 + WAVE_BAR - lv, 10, lv, sel ? T_ACCENT : T_THEME);
+    }
+    {   /* the window: a line under its four, its numbers ("13-16") centred under them */
+        int32_t x0 = 4 + (int32_t)(4u * wave_win) * 29 / 2, x1 = 4 + (int32_t)(4u * wave_win + 3u) * 29 / 2 + 10;
+        cv_rect(x0, 2 + WAVE_BAR + 2, x1 - x0, 2, T_ACCENT);
+        unum(cat(unum(b, 4u * wave_win + 1u), "-"), 4u * wave_win + 4u);
+        cv_text_in(x0 - 8, 2 + WAVE_BAR + 5, x1 - x0 + 16, &AF_S, b, T_TEXT, T_BG);
+    }
+    cv_blit(0, WAVE_BY);
+}
+
+static void wave_foot(char *b)                   /* "H5-H8:  40  0  100  0 %" */
+{
+    uint32_t k;
+    char *p;
+    wave_range(b);
+    p = cat(b + str_len(b), ":");
+    for (k = 0; k < 4u; k++)
+        p = unum(cat(p, "  "), prm[P_H1 + 4u * wave_win + k]);
+    cat(p, " %");
 }
 
 #if FELUCCA_UAC
@@ -315,6 +381,8 @@ static void usb_text(char *b, unsigned max)
 static uint32_t sig_foot(void)
 {
     uint32_t h = hmix(2166136261u, ui.page), k;
+    if (ui.page == PG_WAVE)
+        h = hmix(hmix(h, wave_win), sig_wave());
     if (ui.page == PG_OUT) {
         char b[32];
         usb_text(b, sizeof b);
@@ -341,6 +409,7 @@ static const char *const HINT[NPAGES][2] = {
     {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
     {"SEQ: THE ATTRACTOR PLAYS MIDI", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
     {"", "SCREEN OUT: THE SCREEN ON USB 3-4"},          /* (line 1: the USB state, usb_text) */
+    {"", "SELECT: THE FOUR THE KNOBS SET"},              /* (line 1: the four values, wave_foot) */
 };
 
 static void draw_foot(void)
@@ -360,6 +429,11 @@ static void draw_foot(void)
     else if (ui.page == PG_SAVE) {
         cv_text_in(0, 6, 240, &AF_S, "PRESETS: THE SLOT    SAVE: STORE", T_MID, T_BG);
         cv_text_in(0, 22, 240, &AF_S, "ANY OTHER BUTTON: CANCEL", T_MID, T_BG);
+    } else if (ui.page == PG_WAVE) {
+        char u[48];
+        wave_foot(u);
+        cv_text_in(0, 6, 240, &AF_S, u, T_TEXT, T_BG);
+        cv_text_in(0, 22, 240, &AF_S, HINT[ui.page][1], T_MID, T_BG);
     } else if (ui.page == PG_OUT) {
         char u[32];
         usb_text(u, sizeof u);
@@ -506,6 +580,11 @@ static void ui_draw(void)                        /* every frame: what changed */
             ui.sig[2] = s;
             draw_save();
         }
+    } else if (ui.page == PG_WAVE) {
+        if ((s = sig_wave()) != ui.sig[2] || all) {
+            ui.sig[2] = s;
+            draw_wave();
+        }
     } else {
         if ((s = sig_page()) != ui.sig[2] || all) {
             ui.sig[2] = s;
@@ -561,11 +640,11 @@ static void prm_turn(uint32_t id, int32_t steps)
     say_value(id);
 }
 
-static void set_flag(uint32_t id, uint32_t v, int cc)   /* HOLD, RUN, SEQ: and their CCs */
+static void set_flag(uint32_t id, uint32_t v, int cc)   /* HOLD, RUN: and their CCs */
 {
     prm[id] = (uint8_t)(v ? 1u : 0u);
     if (cc && prm[P_CCOUT])
-        cc_send(id == P_HOLD ? CC_HOLD : id == P_RUN ? CC_FREEZE : CC_SEQ, id == P_RUN ? (v ? 0u : 127u) : v ? 127u : 0u);
+        cc_send(id == P_HOLD ? CC_HOLD : CC_FREEZE, id == P_RUN ? (v ? 0u : 127u) : v ? 127u : 0u);
 }
 
 static void search_start(void)
@@ -648,8 +727,6 @@ static void midi_up_frame(void)                  /* what the ISR passed up: CCs,
                 set_flag(P_HOLD, d2 >= 64u, 0);
             else if (d1 == CC_FREEZE)
                 set_flag(P_RUN, d2 < 64u, 0);
-            else if (d1 == CC_SEQ)
-                set_flag(P_SEQ, d2 >= 64u, 0);
             else if (d1 == CC_SEARCH) {
                 if (d2 >= 64u)
                     search_start();
@@ -712,9 +789,9 @@ static void page_to(uint32_t p)
 static void leds(void)
 {
     uint32_t i, notes = fm1_in.notes, pg = ui.page;
-    fm1_led_key(panel.btn[B_ARP], prm[P_HOLD]);
+    fm1_led_key(panel.btn[B_ARP], pg == PG_WAVE);
     fm1_led_key(panel.btn[B_PLAY], prm[P_RUN]);
-    fm1_led_key(panel.btn[B_SEQ], prm[P_SEQ]);
+    fm1_led_key(panel.btn[B_SEQ], prm[P_HOLD]);
     fm1_led_key(panel.btn[B_REC], srch.active && (fm1_ms / 150u) & 1u);
     fm1_led_key(panel.btn[B_HOME], pg == PG_HOME);
     fm1_led_key(panel.btn[B_EDIT], pg == PG_EDIT || pg == PG_EDIT2);
@@ -821,17 +898,15 @@ static void ui_frame(void)
             page_to(PG_FX);
         if (pressed & panel_mask(B_GLO))
             page_to(ui.page >= PG_CLOCK && ui.page < PG_OUT ? ui.page + 1u : PG_CLOCK);
-        if (pressed & panel_mask(B_ARP)) {
-            set_flag(P_HOLD, !prm[P_HOLD], 1);
-            msg(prm[P_HOLD] ? "HOLD ON" : "HOLD OFF");
-        }
+        if (pressed & panel_mask(B_ARP))         /* ARP: WAVE */
+            page_to(PG_WAVE);
         if (pressed & panel_mask(B_PLAY)) {
             set_flag(P_RUN, !prm[P_RUN], 1);
             msg(prm[P_RUN] ? "RUN" : "FREEZE");
         }
-        if (pressed & panel_mask(B_SEQ)) {
-            set_flag(P_SEQ, !prm[P_SEQ], 1);
-            msg(prm[P_SEQ] ? "MIDI NOTES ON" : "MIDI NOTES OFF");
+        if (pressed & panel_mask(B_SEQ)) {       /* SEQ: HOLD (the note kept after the key is let go) */
+            set_flag(P_HOLD, !prm[P_HOLD], 1);
+            msg(prm[P_HOLD] ? "HOLD ON" : "HOLD OFF");
         }
         if (pressed & panel_mask(B_REC))
             search_start();
@@ -845,8 +920,14 @@ static void ui_frame(void)
             say_value(P_OCT);
             send_cc(P_OCT);
         }
-        if ((e = panel_enc(EN_SELECT)) != 0)
-            page_to((uint32_t)(((int32_t)ui.page + e % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
+        if ((e = panel_enc(EN_SELECT)) != 0) {
+            int32_t w = (int32_t)wave_win + e;
+            if (ui.page == PG_WAVE && w >= 0 && w <= 3) {   /* WAVE: the window of four harmonics, then the pages */
+                wave_win = (uint8_t)w;
+                msg(wave_win == 0u ? "H1-H4" : wave_win == 1u ? "H5-H8" : wave_win == 2u ? "H9-H12" : "H13-H16");
+            } else
+                page_to((uint32_t)(((int32_t)ui.page + e % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
+        }
         if ((e = panel_enc(EN_ALGO)) != 0) {
             int32_t a = (int32_t)prm[P_ALGO] + e;
             prm[P_ALGO] = (uint8_t)(a < 0 ? 0 : a > (int32_t)ALGO_MAX ? ALGO_MAX : (uint32_t)a);
@@ -864,6 +945,7 @@ static void ui_frame(void)
     }
     search_frame();
     lyap_frame();
+    wave_frame();                                /* WAVE: a slice of a new table, if the harmonics changed */
     leds();
     ui_draw();
 }

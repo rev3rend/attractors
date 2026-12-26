@@ -27,6 +27,9 @@
 #define CCQ_N 32u                /* CCs to send, from the main loop */
 
 static int16_t sintab[1u << SINE_BITS] __attribute__((section(".pool")));   /* (all zero until snd_init: silence) */
+/* WAVE (wave.c): two tables the main loop fills in turn with the harmonics' sum; the bank reads one of the three:
+ * snd.wt 0 the sine (all-zero start state), 1 / 2 wtab[0] / [1]; a swap only at a block's start (snd.wt_req) */
+static int16_t wtab[2][1u << SINE_BITS] __attribute__((section(".pool")));
 static uint32_t bk_ph[DEPTH_MAX * NAX_MAX] __attribute__((section(".pool")));
 static uint32_t bk_ratio[DEPTH_MAX * NAX_MAX] __attribute__((section(".pool")));      /* Q16, the target */
 static uint32_t bk_ratio_now[DEPTH_MAX * NAX_MAX] __attribute__((section(".pool")));  /* Q16, gliding to it */
@@ -43,6 +46,8 @@ static struct {
     volatile uint8_t sines;      /* sines sounding (slots filled x axes) */
     volatile uint8_t following;  /* a MIDI clock is being followed */
     volatile uint32_t steps;     /* steps taken (the screen's pulse) */
+    volatile uint8_t wt;         /* the table the bank reads: 0 sintab, 1 / 2 wtab[0] / [1] (ISR; wave.c reads it) */
+    volatile uint8_t wt_req;     /* main loop -> ISR: read table wt_req - 1 from the next block (0: none) */
     volatile int32_t master_q8;  /* the MASTER pot, 0 .. 256 (ui.c ui_master; 0 until its first reading: no burst) */
     /* the notes: mono, last-note priority */
     uint8_t st_id[NSTACK], st_note[NSTACK], nst;   /* id: key k, or 32 + a MIDI note */
@@ -306,7 +311,8 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
     }
     snd.head = (snd.head + 1u) % snd.depth;
     snd.retire = 0;                              /* (it overwrote the oldest: that one is gone already) */
-    if (prm[P_SEQ] && ++snd.div_count >= prm[P_NDIV]) {   /* MIDI NOTES: the patch's makenote */
+    if (snd.gate && ++snd.div_count >= prm[P_NDIV]) {   /* MIDI notes, always (the patch's makenote): while the sound's
+                                                         * gate is open (a key held, HOLD), silence sends none */
         uint32_t axes = prm[P_OUTAXES] + 1u, vel = prm[P_VEL];
         snd.div_count = 0;
         notes_off();
@@ -538,6 +544,7 @@ static void snd_block(int32_t *out, uint32_t n)
     int32_t acc[NAX_MAX][CTL], g0, g1, pan[6];
     uint32_t pkt, src, keys = fm1_in.notes, chg, i, s, a, nf;
     int32_t master = snd.master_q8;
+    const int16_t *tab;
     if (n > CTL)
         n = CTL;
     while (midi_in_take(&pkt, &src))
@@ -569,7 +576,7 @@ static void snd_block(int32_t *out, uint32_t n)
         snd.retire = 0;
         hist_from = hist_n;
     }
-    if (snd.notes_off_req || (snd.n_on && (!prm[P_SEQ] || !prm[P_RUN] || snd.sent_ch != prm[P_OUTCH]))) {
+    if (snd.notes_off_req || (snd.n_on && (!snd.gate || !prm[P_RUN] || snd.sent_ch != prm[P_OUTCH]))) {
         snd.notes_off_req = 0;
         notes_off();
     }
@@ -590,13 +597,18 @@ static void snd_block(int32_t *out, uint32_t n)
     for (a = 0; a < NAX_MAX; a++)
         for (i = 0; i < n; i++)
             acc[a][i] = 0;
+    if (snd.wt_req) {                            /* WAVE: the new table from this block on (wave.c filled it) */
+        snd.wt = (uint8_t)(snd.wt_req - 1u);
+        snd.wt_req = 0;
+    }
+    tab = snd.wt ? wtab[(snd.wt - 1u) & 1u] : sintab;
     for (s = 0; s < nf; s++) {                   /* the sines: the hot loop */
         int32_t a0 = bk_amp[s], d = (amp_t[s] - a0) >> 5;   /* across the block (CTL 32) */
         for (a = 0; a < snd.nax; a++) {
             uint32_t ph = bk_ph[s * NAX_MAX + a], dp = inc[s * NAX_MAX + a];
             int32_t lv = a0, *o = acc[a];
             for (i = 0; i < n; i++) {
-                o[i] += (sintab[ph >> (32u - SINE_BITS)] * lv) >> 15;
+                o[i] += (tab[ph >> (32u - SINE_BITS)] * lv) >> 15;
                 ph += dp;
                 lv += d;
             }

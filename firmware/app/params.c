@@ -20,13 +20,19 @@ enum {
     P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT,        /* GLO: MIDI */
     P_VEL, P_NLEN, P_TRSIN, P_SPIN,              /* GLO: NOTE (and the 3D view's spin) */
     P_OUTPUT, P_SCROUT, P_MAXV,                  /* GLO: OUTPUT */
-    P_VIEW, P_OCT, P_HOLD, P_RUN, P_SEQ,         /* on no page: HOME again, OCT-/+, ARP, PLAY, SEQ */
+    P_VIEW, P_OCT, P_HOLD, P_RUN, P_SEQ,         /* on no page: HOME again, OCT-/+, SEQ (HOLD), PLAY; P_SEQ retired
+                                                  * 2026-12-26 (MIDI notes always on; the id kept: ids are stored) */
     P_PRESET,                                    /* the preset the sound came from: factory f, user 64 + u, 255 none */
+    P_H1,                                        /* WAVE (ARP): harmonics 1..16, 0..100 % (wave.c); a preset keeps them
+                                                  * too (presets.c harm[]); appended, so an older record reads a sine */
+    P_H16 = P_H1 + 15,
     NPRM
 };
+#define NHARM 16u
 enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_COEF01, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
        F_NOTE };   /* how a value is shown */
-enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, NPAGES };
+enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_WAVE,
+       NPAGES };
 
 static volatile uint8_t prm[NPRM];
 
@@ -101,15 +107,33 @@ static const prm_t PRM[NPRM] = {
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
     [P_HOLD] = {"HOLD", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_RUN] = {"RUN", 0, 1, 1, F_ENUM, ONOFF_N},
-    [P_SEQ] = {"MIDI NOTES", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_SEQ] = {"(RETIRED)", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_PRESET] = {"PRESET", 0, 255, 0, F_INT, 0},
+    [P_H1] = {"H1", 0, 100, 100, F_PCT, 0},      /* the fundamental: a sine by default */
+    [P_H1 + 1] = {"H2", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 2] = {"H3", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 3] = {"H4", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 4] = {"H5", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 5] = {"H6", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 6] = {"H7", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 7] = {"H8", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 8] = {"H9", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 9] = {"H10", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 10] = {"H11", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 11] = {"H12", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 12] = {"H13", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 13] = {"H14", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 14] = {"H15", 0, 100, 0, F_PCT, 0},
+    [P_H1 + 15] = {"H16", 0, 100, 0, F_PCT, 0},
 };
 
 /* MIDI CC for each parameter (0: none), in and out (CC OUT), 0..127 onto the parameter's range. Common meanings
  * where they exist (volume 7, portamento time 5, release 72, attack 73, LFO rate / depth 76 / 77, reverb 91), the
  * rest in the undefined 14..31 and 85..90; tempo 106 and algorithm 81 as Blue Vocoder. The switches: HOLD on the
- * sustain pedal (64), FREEZE 80, MIDI NOTES 82, SEARCH 83 (>= 64 searches). The coefficients A..H: 108..115 over
- * -2..+2. The instrument's settings (channels, clock source, output) have none: a CC must not cut off its own MIDI */
+ * sustain pedal (64), FREEZE 80, SEARCH 83 (>= 64 searches). The coefficients A..H: 108..115 over -2..+2. WAVE's
+ * harmonics H1..H16: 102..105, 116..119 (undefined), 87..90 (undefined), 92..95 (effect depths 2..5: unused here;
+ * 120..127 are channel mode messages, never). The instrument's settings (channels, clock source, output) have none: a
+ * CC must not cut off its own MIDI */
 static const uint8_t PRM_CC[NPRM] = {
     [P_RATE] = 14, [P_RANGE] = 15, [P_DEPTH] = 16, [P_LEVEL] = 7,
     [P_QUANT] = 17, [P_SCALE] = 18, [P_ROOT] = 19,
@@ -119,10 +143,13 @@ static const uint8_t PRM_CC[NPRM] = {
     [P_RMODE] = 26, [P_RSYNC] = 27, [P_ALGO] = 81,
     [P_TEMPO] = 106, [P_NDIV] = 28, [P_VEL] = 29, [P_NLEN] = 30, [P_SPIN] = 31,
     [P_VIEW] = 85, [P_OCT] = 86,
+    [P_H1] = 102, [P_H1 + 1] = 103, [P_H1 + 2] = 104, [P_H1 + 3] = 105,
+    [P_H1 + 4] = 116, [P_H1 + 5] = 117, [P_H1 + 6] = 118, [P_H1 + 7] = 119,
+    [P_H1 + 8] = 87, [P_H1 + 9] = 88, [P_H1 + 10] = 89, [P_H1 + 11] = 90,
+    [P_H1 + 12] = 92, [P_H1 + 13] = 93, [P_H1 + 14] = 94, [P_H1 + 15] = 95,
 };
 #define CC_HOLD 64
 #define CC_FREEZE 80
-#define CC_SEQ 82
 #define CC_SEARCH 83
 #define CC_COEF0 108             /* A; + i for the i-th coefficient */
 #define NCOEF 8u                 /* coefficients an algorithm may have (STRANGE: 5) */
@@ -142,7 +169,7 @@ static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rou
 }
 
 static const char *const PAGE_NAME[NPAGES] = {"HOME", "EDIT", "EDIT 2", "SCALE", "ENVELOPE", "LFO DRIFT", "FX",
-                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT"};
+                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT", "WAVE"};
 static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RATE, P_RANGE, P_DEPTH, P_LEVEL},
     {K_COEF + 0, K_COEF + 1, K_COEF + 2, K_COEF + 3},
@@ -154,12 +181,17 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_CLKSRC, P_TEMPO, P_RMODE, P_NDIV},
     {P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT},
     {P_VEL, P_NLEN, P_TRSIN, P_CLKOUT},
-    {P_OUTPUT, P_SCROUT, P_MAXV, P_SPIN}};
+    {P_OUTPUT, P_SCROUT, P_MAXV, P_SPIN},
+    {P_H1, P_H1 + 1, P_H1 + 2, P_H1 + 3}};       /* (WAVE: the window of four, wave_win) */
 
-/* a page's knob k; HOME's KNOB 1 is the division in SYNC */
+static uint8_t wave_win;                         /* WAVE: the four harmonics the knobs set, 4 x wave_win + 1 .. + 4 */
+
+/* a page's knob k; HOME's KNOB 1 is the division in SYNC; WAVE's the window SELECT moves */
 static uint32_t page_knob(uint32_t p, uint32_t k)
 {
     uint32_t id = PAGE_KNOB[p % NPAGES][k & 3u];
+    if (p == PG_WAVE)
+        return P_H1 + 4u * (wave_win & 3u) + (k & 3u);
     return id == P_RATE && prm[P_RMODE] ? P_RSYNC : id;
 }
 

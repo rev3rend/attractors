@@ -151,9 +151,13 @@ static void screens(void)
         snprintf(path, sizeof path, "build/shots/page_%02u.png", p);
         host_png(path);
     }
+    host_turn(EN_SELECT, 3);                     /* WAVE, the last page: SELECT moves its window first */
+    host_frame();
+    check("WAVE: SELECT moves the window of four (H13-H16)", ui.page == PG_WAVE && wave_win == 3u);
     host_turn(EN_SELECT, 1);
     host_frame();
-    check("SELECT past the last page: HOME", ui.page == PG_HOME);
+    check("SELECT past WAVE's last window: HOME", ui.page == PG_HOME);
+    wave_win = 0;
 
     memset(host_fb, 0, sizeof host_fb);          /* the platform drew over the screen (UBOOT countdown) */
     app_redraw = 1;
@@ -248,12 +252,16 @@ static void controls(void)
     press(B_HOME);
 
     press(B_ARP);
+    check("ARP: WAVE, its LED", ui.page == PG_WAVE && host_led[panel.btn[B_ARP]]);
+    press(B_HOME);
+    check("... HOME: its LED off", !host_led[panel.btn[B_ARP]]);
+    press(B_SEQ);
     render(CTL);                                 /* (CCs leave from the ISR: midi_out has one context) */
-    check("ARP: HOLD on, its LED, CC 64 sent", prm[P_HOLD] && host_led[panel.btn[B_ARP]] && host_midi_out(&pkt) &&
+    check("SEQ: HOLD on, its LED, CC 64 sent", prm[P_HOLD] && host_led[panel.btn[B_SEQ]] && host_midi_out(&pkt) &&
                                                 pkt == (0x0Bu | 0xB0u << 8 | 64u << 16 | 127u << 24));
-    press(B_ARP);
+    press(B_SEQ);
     drain_out();
-    check("ARP again: HOLD off", !prm[P_HOLD] && !host_led[panel.btn[B_ARP]]);
+    check("SEQ again: HOLD off", !prm[P_HOLD] && !host_led[panel.btn[B_SEQ]]);
     press(B_PLAY);
     check("PLAY: FREEZE (its LED off)", !prm[P_RUN] && !host_led[panel.btn[B_PLAY]]);
     n = hist_n;
@@ -262,10 +270,6 @@ static void controls(void)
     press(B_PLAY);
     render(FS / 4u / CTL * CTL);
     check("PLAY again: running, the steps go on", prm[P_RUN] && hist_n > n + 20u);
-    press(B_SEQ);
-    check("SEQ: MIDI NOTES on, its LED", prm[P_SEQ] && host_led[panel.btn[B_SEQ]]);
-    press(B_SEQ);
-    drain_out();
     press(B_OCTUP);
     check("OCT+: +1, its LED", prm[P_OCT] == 4u && host_led[panel.btn[B_OCTUP]]);
     press(B_OCTDN);
@@ -746,13 +750,19 @@ static void sound(void)
     check("64 states, LEVEL 100, no fade: saturated to Q15, never beyond", peak(buf, frames) <= 32767);
     quiet();
 
-    /* MIDI notes out: SEQ, every NOTE DIV steps, X Y Z on channels 1 2 3, each on its off */
+    /* MIDI notes out, always: every NOTE DIV steps while the gate is open, X Y Z on channels 1 2 3, each on its off */
     preset_apply(0);
-    prm[P_SEQ] = 1;
     prm[P_NDIV] = 2;
     prm[P_OUTAXES] = 2;
     prm[P_OUTCH] = 0;
+    render(FS / 4u);
     drain_out();
+    for (i = 0, ons = 0; i < FS / 2048u; i++) {
+        render(1024);
+        while (host_midi_out(&pkt))
+            ons += ((pkt >> 8) & 0xF0u) == 0x90u;
+    }
+    check("nothing held: the attractor runs, no MIDI notes", ons == 0u && prm[P_RUN]);
     fm1_in.notes = 1u;
     ons = offs = 0;
     {
@@ -767,10 +777,10 @@ static void sound(void)
                     offs++;
             }
         }
-        check("SEQ, NOTE DIV 2, XYZ: ~63 notes a second x 3", ons >= 180u && ons <= 192u && chans == 7u);
+        check("a key held, NOTE DIV 2, XYZ: ~63 notes a second x 3", ons >= 180u && ons <= 192u && chans == 7u);
     }
     check("... each followed by its off (LENGTH 50 %)", offs >= ons - 3u && offs <= ons);
-    prm[P_NDIV] = 64;                            /* long notes (64 steps, LENGTH 100 %): only SEQ off can end them */
+    prm[P_NDIV] = 64;                            /* long notes (64 steps, LENGTH 100 %): only the release can end them */
     prm[P_NLEN] = 100;
     for (i = 0, ons = 0; i < 400u && !ons; i++) {   /* until a new, long note starts (~0.5 s) */
         render(256);
@@ -780,15 +790,15 @@ static void sound(void)
     render(256);
     drain_out();
     ons = snd.n_on;
-    prm[P_SEQ] = 0;
+    fm1_in.notes = 0;                            /* the key let go (HOLD off): the gate closes */
     render(256);
     n0 = offs = 0;
     while (host_midi_out(&pkt)) {
         n0 += ((pkt >> 8) & 0xF0u) == 0x90u;
         offs += ((pkt >> 8) & 0xF0u) == 0x80u;
     }
-    check("SEQ off while 3 notes sound: their offs at once", ons == 3u && offs == 3u);
-    check("SEQ off: the last offs sent, no new notes", n0 == 0u && snd.n_on == 0u);
+    check("released while 3 notes sound: their offs at once", ons == 3u && offs == 3u);
+    check("released: the last offs sent, no new notes", n0 == 0u && snd.n_on == 0u);
     quiet();
 
     /* MIDI in: CCs and Program Change, through the main loop */
@@ -806,6 +816,217 @@ static void sound(void)
     render(256);
     host_frame();
     quiet();
+}
+
+static void frames(uint32_t n)
+{
+    while (n--)
+        host_frame();
+}
+
+/* ---------------------------------------------------------------- WAVE --- */
+static double wave_err(const uint8_t *a)         /* the bank's table now against a direct GEN10 sum, peak-normalised */
+{
+    static double e[1u << SINE_BITS];
+    const int16_t *t = wave_table_now();
+    double pk = 0, worst = 0;
+    uint32_t i, k, n = 1u << SINE_BITS;
+    for (i = 0; i < n; i++) {
+        e[i] = 0;
+        for (k = 0; k < NHARM; k++)
+            e[i] += a[k] * sin(6.283185307179586 * (double)(k + 1u) * i / n);
+        pk = fabs(e[i]) > pk ? fabs(e[i]) : pk;
+    }
+    for (i = 0; i < n; i++) {
+        double d = fabs(t[i] - (pk > 0 ? e[i] * 32767.0 / pk : 0.0));
+        worst = d > worst ? d : worst;
+    }
+    return worst;
+}
+
+static uint32_t wave_unsafe;                     /* frames a fill ran into the table the bank was reading */
+static uint32_t wave_settle(void)                /* frames (and blocks) until the table asked for is the bank's */
+{
+    uint32_t f = 0;
+    do {
+        wave_unsafe += wv.busy && (uint32_t)wv.dst + 1u == snd.wt;
+        host_frame();
+        render(CTL);
+        f++;
+    } while ((wv.busy || snd.wt_req) && f < 200u);
+    return f;
+}
+
+static void wave(void)
+{
+    uint8_t a[NHARM];
+    uint32_t i, f, safe = 1, k;
+    int32_t steady, jump;
+    char b[48];
+    host_nor_erase();
+    power_cycle();
+    check("WAVE: the fundamental alone by default, the bank on the sine table", prm[P_H1] == 100u && snd.wt == 0u &&
+                                                                               !wv.busy && wave_table_now() == sintab);
+    memset(a, 0, sizeof a);
+    a[0] = 100;
+    a[1] = 50;
+    a[4] = 30;
+    prm[P_H1 + 1] = 50;
+    prm[P_H1 + 4] = 30;
+    host_frame();
+    render(CTL);
+    check("H2 50 %, H5 30 %: a new table, filled over frames (not at once)", wv.busy && snd.wt == 0u);
+    for (f = 1; (wv.busy || snd.wt_req) && f < 200u; f++) {
+        safe &= !wv.busy || (uint32_t)wv.dst + 1u != snd.wt;   /* never the table the bank reads */
+        host_frame();
+        render(CTL);
+    }
+    printf("   (a table in %u frames)\n", f);
+    check("... ready within 20 frames, then the bank's (a swap at a block)", f <= 20u && snd.wt != 0u && !snd.wt_req);
+    check("... never written while the bank reads it", safe);
+    check("... the table: GEN10's sum, peak at full scale (within 8 LSB)", wave_err(a) < 8.0);
+
+    prm[P_H1 + 2] = 70;                          /* a change mid-fill: the fill starts again, with it */
+    host_frame();
+    prm[P_H1 + 2] = 0;
+    prm[P_H1 + 7] = 100;
+    a[7] = 100;
+    wave_settle();
+    check("changed while filling: the table follows the latest harmonics", wave_err(a) < 8.0);
+
+    /* the sound: the fixed point (A = 1), one state: z on the key; H2 alone: an octave up, no fundamental */
+    set_coefs(1000, 0, 0, 0, 0);
+    prm[P_RANGE] = 48;
+    prm[P_DEPTH] = 1;
+    prm[P_FADE] = 0;
+    prm[P_SPREAD] = 100;
+    prm[P_GLIDE] = 0;
+    prm[P_ATK] = 0;
+    prm[P_REL] = 0;
+    prm[P_LDEPTH] = 0;
+    prm[P_OCT] = 3;
+    for (k = 0; k < NHARM; k++)
+        prm[P_H1 + k] = 0;
+    prm[P_H1 + 1] = 100;
+    wave_settle();
+    fm1_in.notes = 1u;                           /* F3: 174.6 Hz */
+    render(4096);
+    render(32768);
+    {
+        /* x (left, SPREAD 100): 10.1 semitones under the key; y's H2 lands on the key itself, z's an octave over */
+        double fx = 174.614 * pow(2.0, -sin(1.0)), oct = goertzel(buf, 32768, 0, 2.0 * fx), fund = goertzel(buf, 32768, 0, fx);
+        printf("   (x: at 2 fx %.0f, at fx %.0f)\n", oct, fund);
+        check("H2 alone: x an octave above its pitch, nothing at its pitch", oct > 2000.0 && fund < oct * 0.02);
+    }
+    for (k = 0; k < NHARM; k++)                  /* all down: silence */
+        prm[P_H1 + k] = 0;
+    wave_settle();
+    render(2048);
+    check("every drawbar down: silent", peak(buf, 2048) == 0);
+    prm[P_H1] = 100;                             /* the sine again, then a small change: no click at the swap */
+    wave_settle();
+    render(4096);
+    render(4096);
+    steady = max_step(buf, 4096);
+    prm[P_H1 + 1] = 10;
+    host_frame();
+    for (jump = 0, f = 0; f < 40u; f++) {
+        host_frame();
+        render(256);
+        i = (uint32_t)max_step(buf, 256);
+        jump = (int32_t)i > jump ? (int32_t)i : jump;
+    }
+    printf("   (the swap H2 0 -> 10 %%: largest step %d, steady %d)\n", jump, steady);
+    check("a drawbar moved 10 %: no click at the swap (no step over 1.5 x steady)", snd.wt != 0u &&
+                                                                                    jump * 2 <= steady * 3);
+    fm1_in.notes = 0;
+    render(FS / 4u);
+
+    /* the page: ARP; SELECT moves the window; the knobs set its four; CCs in and out */
+    prm[P_H1 + 1] = 0;
+    page_to(PG_HOME);
+    host_frame();
+    press(B_ARP);
+    host_turn(EN_SELECT, 1);
+    host_frame();
+    check("WAVE: SELECT, the window H5-H8", ui.page == PG_WAVE && wave_win == 1u && page_knob(PG_WAVE, 0) == P_H1 + 4u);
+    prm[P_CCOUT] = 1;
+    drain_out();
+    host_turn(EN_K3, 40);                        /* H7 0 -> 40 */
+    host_frame();
+    render(CTL);
+    {
+        uint32_t pkt = 0;
+        int got = host_midi_out(&pkt);
+        check("KNOB 3 on H5-H8: H7 40 %, sent as CC 118", prm[P_H1 + 6] == 40u && got && ((pkt >> 16) & 0x7Fu) == 118u);
+    }
+    wave_foot(b);
+    check("... the footer: H5-H8:  0  0  40  0 %", !strcmp(b, "H5-H8:  0  0  40  0 %"));
+    drain_out();
+    host_midi(0xB0, 95, 127);                    /* CC 95: H16 */
+    host_midi(0xB0, 103, 64);                    /* CC 103: H2 */
+    render(256);
+    host_frame();
+    check("CC 95 in: H16 100 %; CC 103 at 64: H2 50 %", prm[P_H16] == 100u && prm[P_H1 + 1] == 50u);
+    wave_settle();
+    frames(2);
+    host_clipped = 0;
+    host_png("build/shots/wave.png");
+    for (k = 0; k < NHARM; k++)
+        prm[P_H1 + k] = 100;
+    wave_win = 3;
+    app_redraw = 1;
+    wave_settle();
+    frames(2);
+    host_png("build/shots/widest_wave.png");
+    check("layout: WAVE at its widest (every bar 100 %), nothing cut", host_clipped == 0u);
+
+    /* stored: a user preset keeps its harmonics; factory presets are sines; EDITED; the settings keep them */
+    for (k = 0; k < NHARM; k++)
+        prm[P_H1 + k] = (uint8_t)(k * 6u);
+    check("harmonics changed: EDITED", edited());
+    check("U05 saved with its harmonics", preset_store(4) == 0);
+    preset_apply(0);
+    check("F01: a sine", prm[P_H1] == 100u && prm[P_H1 + 1] == 0u && prm[P_H16] == 0u);
+    presets_load();
+    preset_apply(PRE_USER + 4u);
+    for (k = 0, safe = 1; k < NHARM; k++)
+        safe &= prm[P_H1 + k] == k * 6u;
+    check("U05 loaded (after a power cycle of the record): its 16 harmonics", safe && !edited());
+    {   /* a presets record from before WAVE (USERS_V1 bytes): its slots load, as sines */
+        static user_rec_t old;
+        memset(&old, 0, sizeof old);
+        old.used[2] = 1;
+        preset_from_fact(&old.p[2], 5);
+        store_save(PRE_SLOT, APP_ID, &old, USERS_V1);
+        presets_load();
+        check("an older presets record: its slot kept, as a sine", users.used[2] && users.p[2].coef[0] == FACT[5].c[0] &&
+                                                                    users.harm[2][0] == 100u && users.harm[2][1] == 0u);
+    }
+    {   /* a settings record from before WAVE (shorter: no harmonics): a sine */
+        data_t d;
+        for (k = 0; k < NCOEF; k++)
+            d.coef[k] = coef_m[k];
+        for (k = 0; k < NPRM; k++)
+            d.prm[k] = prm[k];
+        store_save(DATA_SLOT, APP_ID, &d, sizeof d.coef + P_H1);
+        power_cycle();
+        check("an older settings record: WAVE a sine", prm[P_H1] == 100u && prm[P_H1 + 5] == 0u);
+    }
+    for (k = 0; k < NHARM; k++)
+        prm[P_H1 + k] = (uint8_t)(100u - k * 5u);
+    check("the harmonics: kept by SAVE held", data_save() == 0);
+    power_cycle();
+    for (k = 0, safe = 1; k < NHARM; k++)
+        safe &= prm[P_H1 + k] == 100u - k * 5u;
+    check("... back at power-on", safe);
+    wave_settle();
+    check("... and the table built from them", snd.wt != 0u);
+    check("every fill (a dozen): never into the table the bank reads", wave_unsafe == 0u && wv.fills >= 8u);
+    prm[P_CCOUT] = 0;
+    wave_win = 0;
+    host_nor_erase();
+    power_cycle();
 }
 
 /* the USB audio input (usb.c, Felucca's) fed by the app (sound.c snd_usb_tap): a simulated host takes a packet a ms
@@ -861,11 +1082,6 @@ static int32_t uh_peak(uint32_t from)                   /* the stream's left pea
         if (abs(uh_l(i)) > pk)
             pk = abs(uh_l(i));
     return pk;
-}
-static void frames(uint32_t n)
-{
-    while (n--)
-        host_frame();
 }
 static void master(uint32_t v)                          /* the MASTER pot, read and settled */
 {
@@ -1203,6 +1419,7 @@ int main(void)
     controls();
     storage();
     sound();
+    wave();
     usb_audio();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

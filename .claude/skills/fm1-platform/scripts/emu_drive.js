@@ -10,10 +10,10 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const [url, out = 'build/emu_shots'] = process.argv.slice(2);
-const STEPS = [                // Attractors (docs/SPEC.md): the view, every page, SEARCH, the SAVE screen
+const STEPS = [                // Attractors (docs/SPEC.md): the view, every page, WAVE, SEARCH, the SAVE screen
   ['wait', 1500], ['shot', 'home_3d'],
   ['key', 'z', 1500], ['shot', 'home_key_released'],
-  ['button', 'ARP', 200], ['key', 'q', 300], ['wait', 800], ['shot', 'home_hold'],
+  ['button', 'SEQ', 200], ['key', 'q', 300], ['wait', 800], ['shot', 'home_hold'],
   ['button', 'HOME', 200], ['wait', 600], ['shot', 'home_xy'],
   ['button', 'HOME', 200], ['button', 'HOME', 200], ['button', 'HOME', 200],
   ['button', 'EDIT', 200], ['shot', 'edit'],
@@ -27,10 +27,12 @@ const STEPS = [                // Attractors (docs/SPEC.md): the view, every pag
   ['button', 'GLO', 200], ['shot', 'midi'],
   ['button', 'GLO', 200], ['shot', 'notes'],
   ['button', 'GLO', 200], ['shot', 'output'],
+  ['button', 'ARP', 200], ['knob', 'KNOB 2', 40], ['knob', 'KNOB 3', 25], ['wait', 800], ['shot', 'wave'],
+  ['knob', 'SELECT', 1], ['knob', 'KNOB 1', 60], ['wait', 800], ['shot', 'wave_h5'],
   ['button', 'HOME', 200], ['button', 'REC', 200], ['wait', 1500], ['shot', 'searched'],
   ['knob', 'PRESETS', 3], ['wait', 800], ['shot', 'preset_f04'],
   ['button', 'SAVE', 150], ['shot', 'save'],
-  ['button', 'HOME', 200], ['button', 'ARP', 200], ['wait', 1500], ['shot', 'end'],
+  ['button', 'HOME', 200], ['button', 'SEQ', 200], ['wait', 1500], ['shot', 'end'],
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

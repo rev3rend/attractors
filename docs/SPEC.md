@@ -27,10 +27,10 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | --- | --- |
 | 27 keys (F3..G5) | Mono, last-note priority. A key gates the bank (attack) and sets the pitch centre of the cloud; releasing the last key releases it (unless HOLD). A new key while one is held moves the centre (GLIDE). The attractor keeps iterating and drawing with no key held. |
 | OCT− / OCT+ | Octave of the keys, −3..+3 (shown in the status row). Both held 5 s: recovery (taken by the platform). |
-| ARP | HOLD on/off: the last key keeps sounding after release; off releases it. LED on while held. |
+| ARP | WAVE: the bank's waveform as 16 harmonics (see Sound); LED on while the page is open. |
 | PLAY | RUN / FREEZE: freeze stops the iteration (the bank holds its current pitches, the trail stops); again resumes. LED on while running. A MIDI Start / Continue / Stop does the same when following a clock. |
 | REC | SEARCH: finds a new chaotic attractor for the current algorithm (random coefficients kept only if bounded and the Lyapunov exponent is positive, as Sprott's search); the trail restarts, the coefficients show on screen ("SEARCH: FOUND", or "NONE FOUND" after the try limit). The result can be saved as a preset. |
-| SEQ | MIDI NOTES out on/off (LED). |
+| SEQ | HOLD on/off: the last key keeps sounding after release; off releases it. LED on while held (as the other firmwares' note hold). MIDI notes out are always on (until 2026-12-26 SEQ switched them). |
 | HOME | The HOME page; pressed again on HOME, cycles the view 3D → XY → XZ → YZ → 3D. |
 | EDIT | The coefficients page: KNOB 1..4 = A..D; SELECT on this page pages to E (and more for later algorithms). |
 | SCL | The scale page: QUANTIZE (OFF / ON), SCALE (CHROMATIC, MAJOR, MINOR, DORIAN, PENTA MAJ, PENTA MIN, WHOLE TONE, HARM MINOR, OCTAVES, FIFTHS), ROOT (C..B; default: follows the key), MIDI SNAP (MIDI notes always on semitones: fixed on). |
@@ -41,7 +41,7 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
 | ALGORITHM | Picks the algorithm (v1: STRANGE; later: the book's cases and classics). The trail restarts. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
-| SELECT | Moves between the pages (and the sub-pages of EDIT and GLO). |
+| SELECT | Moves between the pages (and the sub-pages of EDIT and GLO); on WAVE it first moves the window of four harmonics (H1-H4 .. H13-H16), past its ends the page. |
 | KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
 | MASTER | Output volume (the platform's). |
 
@@ -52,7 +52,7 @@ described under Timing.
 
 All screens: dark background (black), one accent colour (a cyan-green) for the trail, text and values, dimmer shades
 for older trail segments and inactive labels. Top status row: the algorithm, the preset (EDITED), the octave, HOLD,
-FREEZE, CPU %. Bottom row: the page's four values with names and short bars. Everything readable as text by the screen
+FREEZE, CLK, the sines sounding, CPU %; a message (2 s) takes the whole top bar. Bottom row: the page's four values with names and short bars. Everything readable as text by the screen
 reader, and high-contrast for the 1-bit screen stream (a pixel is lit when it is a fifth of the way to white).
 
 ### HOME (the view)
@@ -129,10 +129,12 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   (sample-accurate), the heavy math outside the per-sample loop.
 - **Clock:** INTERNAL (TEMPO), EXTERNAL (MIDI clock in, USB or TRS; waits for it), AUTO (default: follows a clock while
   it comes, internal 0.5 s after it stops), as Blue Vocoder.
-- **MIDI notes out:** with SEQ on, every NOTE DIV steps, the x value as a note (always on semitones, the scale when
-  QUANTIZE is on), y and z on the next channels if OUT AXES says so; velocity fixed or from y (Sprott 3.9 used y for
-  duration); length LENGTH % of the note interval, as `makenote` (defaults velocity 60, length 50 %). A note-off for
-  every note-on: on freeze, SEQ off, channel change, preset change and `app_audio_stop`.
+- **MIDI notes out, always** (2026-12-26; before, SEQ switched them): while the sound's gate is open (a key held, or
+  HOLD), every NOTE DIV steps, the x value as a note (always on semitones, the scale when QUANTIZE is on), y and z on
+  the next channels if OUT AXES says so; velocity fixed or from y (Sprott 3.9 used y for duration); length LENGTH % of
+  the note interval, as `makenote` (defaults velocity 60, length 50 %). Nothing held: no notes (the attractor still
+  runs and draws). A note-off for every note-on: on release, freeze, channel change, preset change and
+  `app_audio_stop`.
 - No step sequencer, patterns or songs.
 
 ## What is stored
@@ -187,7 +189,9 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 81 | ALGORITHM | 29, 30, 31 | VELOCITY, LENGTH, 3D SPIN |
 | 106 | TEMPO | 85, 86 | VIEW, OCTAVE |
 | 64 | HOLD (>= 64 on) | 80 | FREEZE (>= 64 frozen) |
-| 82 | MIDI NOTES | 83 | SEARCH (>= 64) |
+| 102..105 | WAVE H1..H4 | 83 | SEARCH (>= 64) |
+| 116..119 | WAVE H5..H8 | 87..90 | WAVE H9..H12 |
+| 92..95 | WAVE H13..H16 (effect depths 2..5, unused here) | | |
 | 108..115 | coefficients A..H, 0..127 over −2..+2 | | |
 
 The instrument's settings (channels, clock source, output, TRS IN, MAX VOICES) have none. CCs in are not echoed.
@@ -221,9 +225,9 @@ rotate at every step, so several slots of one pitch beat at the step rate (AGE F
 - The CC numbers (chosen with the synthaccess map, avoiding the siblings' collisions only where it matters).
 - Preset names beyond "algorithm + number".
 
-- Milestone 10 (WAVE): which button reaches the page (proposed: SCL pressed on SCL; every button has a page now);
-  whether the drawbars get MIDI CCs (16 more: 102..105 and 116..127 are free) or one NRPN; organ steps (0..8,
-  -3 dB a step, as a Hammond's) or 0..100 %; and whether a swap that clicks needs the crossfade (measure first).
+- WAVE: whether a big change (a preset with other harmonics, all drawbars at once) clicks at the swap on the unit; a
+  crossfade if it does (a 10 % move measured on the host: no click). Aliasing above ~1.4 kHz with many harmonics:
+  the band-limited copies, if heard. Starting shapes (organ, square, saw) on PRESETS while WAVE is open, if wanted.
 
 ## Out of scope for v1
 
@@ -244,11 +248,14 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 8. **Accessibility:** the screen reader and the synthaccess file.
 9. **More algorithms:** Sprott's maps (A–P), flows (Q–X), special cases (Y–^), classics, one at a time, each with
    its search and factory presets.
-10. **Waveforms (WAVE, after Music N's GEN10):** the bank's table becomes any sum of harmonics, so every sine of the
+10. **Waveforms (WAVE, after Music N's GEN10)** (built 2026-12-26, decided: ARP opens it; 0..100 % each; a CC
+    each; `wave.c`; to try on the unit): the bank's table becomes any sum of harmonics, so every sine of the
     cloud is the same richer partial-set.
-    - **The page:** 16 drawbars, harmonics 1..16, drawn as vertical bars under the resulting cycle; SELECT moves a
-      window of four, KNOB 1..4 set those four (0..8, as an organ's, or 0..100 %: see Open questions); a few starting
-      shapes on PRESETS while the page is open (SINE, ORGAN 888000000, ODD 1/n "square", ALL 1/n "saw", BELL).
+    - **The page (ARP):** the bank's table as one cycle, then 16 drawbars, harmonics 1..16, 0..100 % each (H1 100,
+      the rest 0: a sine, the default); SELECT moves a window of four (underlined, numbered), KNOB 1..4 set those
+      four; the footer shows them ("H5-H8:  0  0  40  0 %"); FILLING at the top right while a new table is computed.
+      Each harmonic has its CC (see MIDI CCs), in and out. Built: two passes of 2 048 entries a frame (the peak, then
+      the values): a table in 16 frames (~0.27 s at 60 frames a second; on the unit, with the bank's load, to see).
     - **GEN10:** table[i] = sum over h of a_h sin(2 pi h i / N), computed in integers from the sine table itself
       (entry (i h) mod N: no sin calls), then scaled so its peak is full scale (no clipping; the level a little under a
       sine's for many harmonics, the bank's gain left as is).
