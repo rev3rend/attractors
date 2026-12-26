@@ -501,7 +501,7 @@ static const char *const HINT[NPAGES][2] = {
     {"THE COEFFICIENTS DRIFT SLOWLY", "THE ATTRACTOR MORPHS"},
     {"SPREAD: X LEFT, Y MIDDLE, Z RIGHT", "SIZE: THE TAIL  DAMP: ITS DARKNESS"},
     {"WHAT SETS THE STEPS IN SYNC", "AUTO: MIDI CLOCK WHEN IT COMES"},
-    {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
+    {"SEND: NOTES, NRPN 0-2 (14 BITS), BOTH", "EVERY AXIS, EVERY KNOB AS A CC"},
     {"THE ATTRACTOR PLAYS MIDI NOTES", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
     {"", "SCREEN OUT: THE SCREEN ON USB 3-4"},          /* (line 1: the USB state, usb_text) */
     {"HOME AGAIN: THE NEXT VIEW", "1D AND 2D: ONE FLAT VIEW"},
@@ -745,7 +745,7 @@ static void ui_draw(void)                        /* every frame: what changed */
 /* ---------------------------------------------------------------- controls --- */
 static void send_cc(uint32_t id)                 /* CC OUT: a setting as its CC */
 {
-    if (prm[P_CCOUT] && id < NPRM && PRM_CC[id])
+    if (id < NPRM && PRM_CC[id])
         cc_send(PRM_CC[id], prm_to_cc(id));
 }
 
@@ -767,8 +767,7 @@ static void prm_turn(uint32_t id, int32_t steps)
     if (id >= K_COEF) {                          /* a coefficient: its step a detent (0.01 for most) */
         uint32_t i = id - K_COEF, a = prm[P_ALGO];
         coef_m[i] = coef_clamp(a, i, coef_m[i] + steps * alg(a)->c[i].step);
-        if (prm[P_CCOUT])
-            cc_send(CC_COEF0 + i, coef_to_cc(a, i, coef_m[i]));
+        cc_send(CC_COEF0 + i, coef_to_cc(a, i, coef_m[i]));
     } else {
         int32_t v = (int32_t)prm[id] + steps;
         if (id == P_SNAP) {
@@ -784,7 +783,7 @@ static void prm_turn(uint32_t id, int32_t steps)
 static void set_flag(uint32_t id, uint32_t v, int cc)   /* HOLD, RUN: and their CCs */
 {
     prm[id] = (uint8_t)(v ? 1u : 0u);
-    if (cc && prm[P_CCOUT])
+    if (cc)
         cc_send(id == P_HOLD ? CC_HOLD : CC_FREEZE, id == P_RUN ? (v ? 0u : 127u) : v ? 127u : 0u);
 }
 

@@ -5,7 +5,7 @@ fm1_alnk0_irq 2690
 fm1_timer5_irq 36345
 aud_fade_half 17
 snd_control 328
-snd_step 393
+snd_step 421
 snd_midi 126
 bank_incs 67
 bank_resize 41

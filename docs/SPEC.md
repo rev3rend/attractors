@@ -37,12 +37,12 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | ENV | ATTACK (1 ms..5 s), RELEASE (1 ms..10 s), AGE FADE (how much older states drop in level: 0 % flat .. 100 % steep), GLIDE (0..2 s, per oscillator, and for the centre). |
 | LFO | Coefficient drift: RATE (0.01..5 Hz), DEPTH (0..100 %: up to ± an eighth of the coefficient's range, STRANGE's ±0.5), TARGET (a coefficient by the algorithm's name, ALL; NONE for one it lacks), SHAPE (SINE, TRIANGLE, RANDOM). The attractor morphs slowly. |
 | FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
-| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound); **DISPLAY**: VIEW (3D / XY / XZ / YZ; 1D or 2D on a flat algorithm), 3D SPIN (the 3D view's rotation; moved here from OUTPUT 2026-12-26), LINES (LINEAR / SPLINE / CUBIC / QUARTIC: how the trail's states are joined). |
+| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), SEND (NOTES / NRPN / BOTH: what the positions send; see MIDI) (OUT AXES and CC OUT retired 2026-12-26: every axis and every CC always); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound); **DISPLAY**: VIEW (3D / XY / XZ / YZ; 1D or 2D on a flat algorithm), 3D SPIN (the 3D view's rotation; moved here from OUTPUT 2026-12-26), LINES (LINEAR / SPLINE / CUBIC / QUARTIC: how the trail's states are joined; SPLINE by default). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
 | ALGORITHM | Picks the algorithm: STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, SPROTT (his codes). Its own coefficients at their classic values, the sound's other settings kept, no preset; the trail restarts; CC 81. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
 | SELECT | Moves between the pages (and the sub-pages of EDIT and GLO); on WAVE it first moves the window of four harmonics (H1-H4 .. H13-H16), past its ends the page. |
-| KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
+| KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, default 12; or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
 | MASTER | Output volume (the platform's). |
 
 MIDI in plays the same: notes as the keys, CCs as the knobs, Program Change as PRESETS, clock and Start / Stop as
@@ -186,9 +186,12 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   (sample-accurate), the heavy math outside the per-sample loop.
 - **Clock:** INTERNAL (TEMPO), EXTERNAL (MIDI clock in, USB or TRS; waits for it), AUTO (default: follows a clock while
   it comes, internal 0.5 s after it stops), as Blue Vocoder.
-- **MIDI notes out, always** (2026-12-26; before, SEQ switched them): while the sound's gate is open (a key held, or
-  HOLD), every NOTE DIV steps, the x value as a note (always on semitones, the scale when QUANTIZE is on), y and z on
-  the next channels if OUT AXES says so; velocity fixed or from y (Sprott 3.9 used y for duration); length LENGTH % of
+- **The positions out, always** (2026-12-26; before, SEQ switched them): while the sound's gate is open (a key held,
+  or HOLD), every NOTE DIV steps, every axis the algorithm has (1D: x; 2D: x, y; 3D, and SPROTT's 4D: x, y, z), as
+  SEND says: **NOTES** (default) x as a note on OUT CH, y and z on the next channels (always on semitones, the scale
+  when QUANTIZE is on); **NRPN** each axis as a 14-bit NRPN on OUT CH, the raw position at full resolution: CC 99 0
+  once, then per axis CC 98 (0 x, 1 y, 2 z), CC 6 (MSB), CC 38 (LSB), the window heard (−2..+2) onto 0..16383, 8192
+  its middle; **BOTH** the NRPNs, then the notes. For the notes: velocity fixed or from y (Sprott 3.9 used y for duration); length LENGTH % of
   the note interval, as `makenote` (defaults velocity 60, length 50 %). Nothing held: no notes (the attractor still
   runs and draws). A note-off for every note-on: on release, freeze, channel change, preset change and
   `app_audio_stop`.
@@ -218,9 +221,11 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 ## MIDI
 
 - **In** (USB and TRS; TRS can be switched off in GLO): notes on CHANNEL (OMNI default) as the keys; CCs as the knobs
-  (the same numbers as CC OUT); Program Change: preset; clock, Start, Stop, Continue.
-- **Out** (USB): the attractor's notes (above); with CC OUT, every knob or setting change as its CC (the
-  accessibility map); clock out when INTERNAL (on/off in GLO).
+  (the same numbers as out); Program Change: preset; clock, Start, Stop, Continue.
+- **Out** (USB): the attractor's positions as notes, NRPNs or both (above); every knob or setting change as its CC,
+  always (the accessibility map; CC OUT, a switch until 2026-12-26); clock out when INTERNAL (on/off in GLO). The out
+  ring holds 64 events: BOTH on a 3D algorithm is 16 a step sent (NRPN 10, 3 notes, 3 offs), so RATE 500 at NOTE DIV
+  1 is ~8 000 events a second (to see on the unit whether USB keeps up; a full ring drops events).
 - **Accessibility** (built 2026-12-26, milestone 8): the FM-1 Screen Reader (Charles Vestal's protocol, version 1;
   `sr.c` as Percolator's and Wavegrains', `speak.c` written for these screens): answers its HELLO over USB-MIDI
   SysEx, silent until then (a DAW on the port sees no bytes), gone after 5 s without one. It says, in full words (no
@@ -256,7 +261,7 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
   until power-off, for a computer that refuses the audio device; MIDI and the update path stay.
 - Messages (2 s) take the whole top bar, so none is cut.
 
-## MIDI CCs (in, and out with CC OUT)
+## MIDI CCs (in, and out)
 
 | CC | Setting | CC | Setting |
 | --- | --- | --- | --- |
@@ -268,7 +273,7 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 21, 22 | LFO TARGET, SHAPE | 23, 24, 25 | SIZE, SPREAD, DAMP |
 | 91 | REVERB | 26, 27, 28 | RATE MODE, RATE (sync), NOTE DIV |
 | 81 | ALGORITHM | 29, 30, 31 | VELOCITY, LENGTH, 3D SPIN |
-| 9 | LINES (undefined CC) | | |
+| 9 | LINES (undefined CC) | 6, 38, 98, 99 | out only: the positions' NRPNs (SEND) |
 | 106 | TEMPO | 85, 86 | VIEW, OCTAVE |
 | 64 | HOLD (>= 64 on) | 80 | FREEZE (>= 64 frozen) |
 | 102..105 | WAVE H1..H4 | 83 | SEARCH (>= 64) |
@@ -277,7 +282,7 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 108..112 | coefficients 1..5, 0..127 over the algorithm's range (STRANGE's A..E: −2..+2; LORENZ's RHO 1..100; SPROTT's TYPE, AT, VALUE, DT) | | |
 
 The instrument's settings (channels, clock source, output, TRS IN, MAX VOICES) have none. CCs in are not echoed.
-Every change made on the FM-1 sends its CC with CC OUT on, the view (HOME on HOME) and the ALGORITHM knob included
+Every change made on the FM-1 sends its CC, the view (HOME on HOME) and the ALGORITHM knob included
 (both since 2026-12-26).
 
 ## Built: the skeleton (v0.1, 2026-12-25)
@@ -361,3 +366,6 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 11. **Display** (built 2026-12-26; to see on the unit): 1D and 2D algorithms drawn flat (no turn, no tilt); LINES
     (LINEAR, SPLINE, CUBIC, QUARTIC) on a new GLO page, DISPLAY, with VIEW and 3D SPIN; each ALGORITHM its own hue,
     in SCREEN OUT's stream too. To check on the unit: the curves' cost a frame at DEPTH 64 (the view's frame rate).
+12. **MIDI out and defaults** (built 2026-12-26): every axis and every CC always (OUT AXES and CC OUT retired); SEND:
+    the positions as NOTES, 14-bit NRPNs or BOTH; RATE 12 steps/s by default (F01 too: the power-on sound); LINES
+    SPLINE by default.

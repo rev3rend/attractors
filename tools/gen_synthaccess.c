@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* The MIDItoSpeech sidecar (IDMNYU/synthaccess, MIDItoSpeech/devices, a JSON file) for what Attractors SENDS over
- * USB-MIDI with CC OUT on (GLO, the MIDI page), generated from the firmware's tables so it never drifts from them:
+ * USB-MIDI (every CC, always), generated from the firmware's tables so it never drifts from them:
  *   a CC per parameter (params.c PRM_CC), "enumsplit": every CC value 0..127 mapped onto the parameter as a CC in
  *     sets it (prm_from_cc) and shown as the screen shows it (ui.c knob_value), in the screen reader's words (speak.c
  *     spk()); a new entry where the words change. Its label: the parameter, spoken, after its page's name where the

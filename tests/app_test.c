@@ -129,7 +129,8 @@ static void screens(void)
             all &= glyph_at(&AF_L, (uint8_t)*c) >= 0;
         check("APP_NAME: every character in the large font", all);
     }
-    render(FS / 2u / CTL * CTL);                 /* half a second: the attractor steps (F01, ~126 steps/s) */
+    for (i = 0; i < 4u; i++)                     /* four seconds: the attractor steps (F01, 12 steps/s) */
+        render(FS / CTL * CTL);
     host_frame();
     check("the attractor stepped: the trail drawn in the view", hist_n > 40u && ink_rows(40, 196) > 40u);
     host_png("build/shots/home.png");
@@ -277,7 +278,7 @@ static void controls(void)
     check("frozen: no steps", hist_n == n);
     press(B_PLAY);
     render(FS / 4u / CTL * CTL);
-    check("PLAY again: running, the steps go on", prm[P_RUN] && hist_n > n + 20u);
+    check("PLAY again: running, the steps go on", prm[P_RUN] && hist_n > n + 2u);
     press(B_OCTUP);
     check("OCT+: +1, its LED", prm[P_OCT] == 4u && host_led[panel.btn[B_OCTUP]]);
     press(B_OCTDN);
@@ -737,7 +738,12 @@ static void sound(void)
     check("app_audio_stop: silent at once, the notes forgotten", peak(buf, 1024) == 0 && snd.nst == 0u);
     quiet();
 
-    preset_apply(0);                             /* the steps' rate: RATE 80 = 0.5 x 1000^0.8 = 125.6 a second */
+    preset_apply(0);                             /* the steps' rate: F01's RATE 46 = 0.5 x 1000^0.46 = 12.0 a second */
+    render(4096);
+    n0 = snd.steps;
+    render(frames);
+    check("F01: RATE 46, 12.0 steps a second (+-1)", prm[P_RATE] == 46u && abs((int)(snd.steps - n0) - 12) <= 1);
+    prm[P_RATE] = 80;                            /* ... and RATE 80 = 0.5 x 1000^0.8 = 125.6 */
     render(4096);
     n0 = snd.steps;
     render(frames);
@@ -798,8 +804,8 @@ static void sound(void)
 
     /* MIDI notes out, always: every NOTE DIV steps while the gate is open, X Y Z on channels 1 2 3, each on its off */
     preset_apply(0);
+    prm[P_RATE] = 80;                            /* (~126 steps/s: F01's until 2026-12-26) */
     prm[P_NDIV] = 2;
-    prm[P_OUTAXES] = 2;
     prm[P_OUTCH] = 0;
     render(FS / 4u);
     drain_out();
@@ -846,6 +852,91 @@ static void sound(void)
     check("released while 3 notes sound: their offs at once", ons == 3u && offs == 3u);
     check("released: the last offs sent, no new notes", n0 == 0u && snd.n_on == 0u);
     quiet();
+
+    /* SEND: NRPN 0..2 on OUT CH (99 0, then 98 axis, 6 MSB, 38 LSB each), 14 bits over -2..+2; NOTES; BOTH */
+    {
+        uint32_t m, k, cc[4] = {0}, nrpn[3] = {0}, notes, last98 = 99u, msb = 0, ok = 1, vals[3][2] = {{0}}, lsb = 0;
+        for (m = 0; m < 3u; m++) {
+            preset_apply(0);
+            prm[P_RATE] = 80;
+            prm[P_NDIV] = 4;
+            prm[P_OUTCH] = 5;
+            prm[P_MSEND] = (uint8_t)m;
+            fm1_in.notes = 1u;
+            render(FS / 8u);
+            drain_out();
+            memset(cc, 0, sizeof cc);
+            memset(nrpn, 0, sizeof nrpn);
+            notes = 0;
+            for (k = 0; k < FS / 2048u; k++) {   /* half a second */
+                render(1024);
+                while (host_midi_out(&pkt)) {
+                    uint32_t st = (pkt >> 8) & 0xFFu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
+                    if ((st & 0xF0u) == 0x90u)
+                        notes++;
+                    if (st != 0xB5u)
+                        continue;
+                    cc[0] += d1 == 99u && d2 == 0u;
+                    if (d1 == 98u)
+                        last98 = d2, cc[1]++;
+                    else if (d1 == 6u)
+                        msb = d2, cc[2]++;
+                    else if (d1 == 38u && last98 < 3u) {
+                        uint32_t v = msb << 7 | d2;
+                        nrpn[last98]++;
+                        lsb += d2 != 0u;
+                        if (!vals[last98][0] || v < vals[last98][0])
+                            vals[last98][0] = v ? v : 1u;
+                        vals[last98][1] = v > vals[last98][1] ? v : vals[last98][1];
+                        cc[3]++;
+                    }
+                }
+            }
+            printf("   (SEND %s: %u notes, NRPN x %u y %u z %u, x %u..%u)\n", SEND_N[m], notes, nrpn[0], nrpn[1],
+                   nrpn[2], vals[0][0], vals[0][1]);
+            if (m == SEND_NOTES)
+                ok &= notes > 40u && cc[1] == 0u;
+            else
+                ok &= nrpn[0] > 12u && nrpn[0] == nrpn[1] && nrpn[1] == nrpn[2] && cc[0] == nrpn[0] &&
+                      cc[1] == 3u * nrpn[0] && (m == SEND_NRPN ? notes == 0u : notes == 3u * nrpn[0]);
+            check(SEND_N[m], ok);
+            fm1_in.notes = 0;
+            quiet();
+        }
+        check("NRPN: 14 bits, the whole state's spread (x over thousands of the 16384), the LSB used",
+              vals[0][1] - vals[0][0] > 2000u && vals[0][1] <= 16383u && vals[0][1] >= 8192u && vals[0][0] < 8192u &&
+                  lsb > 40u);
+        prm[P_CCOUT] = 0;                        /* (the retired switch off, as an older record may hold it) */
+        drain_out();
+        send_cc(P_RANGE);
+        render(CTL);
+        check("every CC sent, always (CC OUT retired)", host_midi_out(&pkt) && ((pkt >> 16) & 0x7Fu) == 15u);
+        prm[P_CCOUT] = 1;
+        algo_set(AL_HENON, 0);                   /* 2D: x and y only */
+        prm[P_MSEND] = SEND_BOTH;
+        prm[P_NDIV] = 4;
+        prm[P_RATE] = 80;
+        fm1_in.notes = 1u;
+        render(FS / 8u);
+        drain_out();
+        memset(nrpn, 0, sizeof nrpn);
+        notes = 0;
+        last98 = 99u;
+        for (k = 0; k < FS / 4096u; k++) {       /* (read as it comes: the out ring holds 64) */
+            render(1024);
+            while (host_midi_out(&pkt)) {
+                uint32_t d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
+                notes += ((pkt >> 8) & 0xF0u) == 0x90u;
+                if (d1 == 98u && ((pkt >> 8) & 0xF0u) == 0xB0u && d2 < 3u)
+                    nrpn[d2]++;
+            }
+        }
+        check("2D (HENON): x and y, notes and NRPN, never z", nrpn[0] > 4u && nrpn[1] == nrpn[0] && !nrpn[2] &&
+                                                               notes == 2u * nrpn[0]);
+        fm1_in.notes = 0;
+        prm[P_MSEND] = SEND_NOTES;
+        quiet();
+    }
 
     /* MIDI in: CCs and Program Change, through the main loop */
     host_midi(0xB0, 15, 0);                      /* RANGE: CC 15 at 0 -> 1 */
@@ -1017,7 +1108,6 @@ static void wave(void)
     host_turn(EN_SELECT, 1);
     host_frame();
     check("WAVE: SELECT, the window H5-H8", ui.page == PG_WAVE && wave_win == 1u && page_knob(PG_WAVE, 0) == P_H1 + 4u);
-    prm[P_CCOUT] = 1;
     drain_out();
     host_turn(EN_K3, 40);                        /* H7 0 -> 40 */
     host_frame();
@@ -1090,7 +1180,6 @@ static void wave(void)
     wave_settle();
     check("... and the table built from them", snd.wt != 0u);
     check("every fill (a dozen): never into the table the bank reads", wave_unsafe == 0u && wv.fills >= 8u);
-    prm[P_CCOUT] = 0;
     wave_win = 0;
     host_nor_erase();
     power_cycle();
@@ -1554,7 +1643,7 @@ static void reader(void)
     sr_heard(said, sizeof said, &fl);
     printf("  (on HELLO: \"%s\")\n", said);
     check("then the whole screen: HOME, its view and values, the preset, octave, hold, run, the oscillators, C P U",
-          strstr(said, "home page, view 3 D.") && strstr(said, "rate 125 steps per second") &&
+          strstr(said, "home page, view 3 D.") && strstr(said, "rate 12.0 steps per second") &&
           strstr(said, "range 60 semitones") && strstr(said, "level 70 percent") &&
           strstr(said, "strange, factory 1") && strstr(said, "octave 0, hold off, running") &&
           strstr(said, " oscillators") && strstr(said, "C P U ") && !strstr(said, "  "));
@@ -1750,7 +1839,7 @@ static void reader(void)
             {"H13-H16", "harmonics 13 to 16"},
             {"U12 SAVED", "user 12 saved"},
             {"VELOCITY FROM Y", "velocity from Y"},
-            {"OUT AXES XYZ", "out axes X Y Z"},
+            {"SEND NRPN", "send N R P N"},
         };
         uint32_t i, bad = 0;
         for (i = 0; i < sizeof M / sizeof M[0]; i++) {
@@ -1852,7 +1941,6 @@ static void algos(void)
         quiet();
         preset_apply(16);
         prm[P_NDIV] = 1;
-        prm[P_OUTAXES] = 0;
         fm1_in.notes = 1u << 12;
         render(FS / 2u);
         drain_out();

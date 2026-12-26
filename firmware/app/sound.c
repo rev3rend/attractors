@@ -322,16 +322,33 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
     }
     snd.head = (snd.head + 1u) % snd.depth;
     snd.retire = 0;                              /* (it overwrote the oldest: that one is gone already) */
-    if (snd.gate && ++snd.div_count >= prm[P_NDIV]) {   /* MIDI notes, always (the patch's makenote): while the sound's
-                                                         * gate is open (a key held, HOLD), silence sends none */
-        uint32_t axes = prm[P_OUTAXES] + 1u, vel = prm[P_VEL];
+    if (snd.gate && ++snd.div_count >= prm[P_NDIV]) {   /* the positions out, every NOTE DIV steps while the sound's
+                                                         * gate is open (a key held, HOLD); silence sends none. Every
+                                                         * axis the algorithm has (1D: x; 2D: x, y; 3D: x, y, z) */
+        uint32_t vel = prm[P_VEL], send = prm[P_MSEND];
         snd.div_count = 0;
         notes_off();
+        if (send != SEND_NOTES) {                /* NRPN 0, 1, 2 (x, y, z) on OUT CH: 14 bits over the window heard,
+                                                  * -2 .. +2 onto 0 .. 16383 (0 the middle: 8192) */
+            uint32_t st = 0xB0u | (prm[P_OUTCH] & 15u);
+            midi_out(st, 99, 0);                 /* (the number's MSB: 0 for all three) */
+            for (i = 0; i < snd.nax; i++) {
+                float f = 8192.0f + u[i] * 4096.0f;
+                uint32_t v = f < 0.0f ? 0u : f > 16383.0f ? 16383u : (uint32_t)(f + 0.5f);
+                midi_out(st, 98, i);
+                midi_out(st, 6, v >> 7);
+                midi_out(st, 38, v & 0x7Fu);
+            }
+            if (send == SEND_NRPN) {
+                snd.sent_ch = prm[P_OUTCH];
+                return;
+            }
+        }
         if (!vel) {                              /* FROM Y: -2..+2 onto 1..127 */
             float v = 64.0f + u[1] * 31.5f;
             vel = v < 1.0f ? 1u : v > 127.0f ? 127u : (uint32_t)v;
         }
-        for (i = 0; i < axes && i < snd.nax; i++) {
+        for (i = 0; i < snd.nax; i++) {
             float p = centre_note + rel[i];
             uint32_t note = p < 0.0f ? 0u : p > 127.0f ? 127u : (uint32_t)(p + 0.5f);
             snd.on_note[i] = (uint8_t)note;

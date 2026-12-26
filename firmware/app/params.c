@@ -17,7 +17,8 @@ enum {
     P_ALGO,                                      /* ALGORITHM (attr.c AL_*) */
     NSND,                                        /* (the end of what a preset keeps) */
     P_CLKSRC = NSND, P_TEMPO, P_NDIV, P_CLKOUT,  /* GLO: CLOCK */
-    P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT,        /* GLO: MIDI */
+    P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT,        /* GLO: MIDI; OUT AXES and CC OUT retired 2026-12-26 (every axis the
+                                                  * algorithm has, every CC, always; the ids kept: ids are stored) */
     P_VEL, P_NLEN, P_TRSIN, P_SPIN,              /* GLO: NOTE (and the 3D view's spin) */
     P_OUTPUT, P_SCROUT, P_MAXV,                  /* GLO: OUTPUT */
     P_VIEW, P_OCT, P_HOLD, P_RUN, P_SEQ,         /* on no page: HOME again, OCT-/+, SEQ (HOLD), PLAY; P_SEQ retired
@@ -27,6 +28,7 @@ enum {
                                                   * too (presets.c harm[]); appended, so an older record reads a sine */
     P_H16 = P_H1 + 15,
     P_LINES,                                     /* GLO: DISPLAY, how the trail's points are joined (ui.c project) */
+    P_MSEND,                                     /* GLO: MIDI, what the positions send: notes, NRPN, both */
     NPRM
 };
 #define NHARM 16u
@@ -58,7 +60,8 @@ static const char *const RSYNC_N[15] = {"4 BARS", "2 BARS", "1 BAR", "1/2", "1/4
                                         "1/8T", "1/16.", "1/16", "1/16T", "1/32", "1/32T"};
 static const uint16_t RSYNC_TICKS[15] = {384, 192, 96, 48, 36, 24, 16, 18, 12, 8, 9, 6, 4, 3, 2};
 static const char *const CLKSRC_N[3] = {"INTERNAL", "EXTERNAL", "AUTO"};
-static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
+static const char *const SEND_N[3] = {"NOTES", "NRPN", "BOTH"};
+enum { SEND_NOTES, SEND_NRPN, SEND_BOTH };   /* P_MSEND (sound.c: the positions out) */
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
@@ -81,7 +84,8 @@ static const char *view_name(void)
 }
 
 static const prm_t PRM[NPRM] = {
-    [P_RATE] = {"RATE", 0, 100, 80, F_RATE, 0},          /* 0.5 .. 500 steps/s; 80: ~126/s */
+    [P_RATE] = {"RATE", 0, 100, 46, F_RATE, 0},          /* 0.5 .. 500 steps/s; 46: 12/s (80, ~126/s, until
+                                                          * 2026-12-26) */
     [P_RANGE] = {"RANGE", 1, 72, 60, F_SEMI, 0},         /* the patch's scale -2. 2. 40 100: 60 semitones */
     [P_DEPTH] = {"DEPTH", 1, DEPTH_MAX, 16, F_INT, 0},
     [P_LEVEL] = {"LEVEL", 0, 100, 70, F_PCT, 0},
@@ -110,8 +114,8 @@ static const prm_t PRM[NPRM] = {
     [P_CLKOUT] = {"CLOCK OUT", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_MCHAN] = {"CHANNEL", 0, 16, 0, F_MCH, 0},
     [P_OUTCH] = {"OUT CH", 0, 15, 0, F_CH, 0},
-    [P_OUTAXES] = {"OUT AXES", 0, 2, 0, F_ENUM, AXES_N},
-    [P_CCOUT] = {"CC OUT", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_OUTAXES] = {"(RETIRED)", 0, 2, 0, F_INT, 0},
+    [P_CCOUT] = {"(RETIRED)", 0, 1, 1, F_INT, 0},
     [P_VEL] = {"VELOCITY", 0, 127, 60, F_VEL, 0},          /* 0: from y (the makenote's 60 by default) */
     [P_NLEN] = {"LENGTH", 10, 100, 50, F_PCT, 0},
     [P_TRSIN] = {"TRS IN", 0, 1, 1, F_ENUM, ONOFF_N},
@@ -141,10 +145,11 @@ static const prm_t PRM[NPRM] = {
     [P_H1 + 13] = {"H14", 0, 100, 0, F_PCT, 0},
     [P_H1 + 14] = {"H15", 0, 100, 0, F_PCT, 0},
     [P_H1 + 15] = {"H16", 0, 100, 0, F_PCT, 0},
-    [P_LINES] = {"LINES", 0, 3, 0, F_ENUM, LINES_N},
+    [P_LINES] = {"LINES", 0, 3, 1, F_ENUM, LINES_N},  /* (SPLINE) */
+    [P_MSEND] = {"SEND", 0, 2, SEND_NOTES, F_ENUM, SEND_N},
 };
 
-/* MIDI CC for each parameter (0: none), in and out (CC OUT), 0..127 onto the parameter's range. Common meanings
+/* MIDI CC for each parameter (0: none), in and out (always), 0..127 onto the parameter's range. Common meanings
  * where they exist (volume 7, portamento time 5, release 72, attack 73, LFO rate / depth 76 / 77, reverb 91), the
  * rest in the undefined 14..31 and 85..90; tempo 106 and algorithm 81 as Blue Vocoder. The switches: HOLD on the
  * sustain pedal (64), FREEZE 80, SEARCH 83 (>= 64 searches). The coefficients A..H: 108..115 over -2..+2. WAVE's
@@ -197,7 +202,7 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_LRATE, P_LDEPTH, P_LTARGET, P_LSHAPE},
     {P_RVMIX, P_RVSIZE, P_SPREAD, P_RVDAMP},
     {P_CLKSRC, P_TEMPO, P_RMODE, P_NDIV},
-    {P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT},
+    {P_MCHAN, P_OUTCH, P_MSEND, NONE},
     {P_VEL, P_NLEN, P_TRSIN, P_CLKOUT},
     {P_OUTPUT, P_SCROUT, P_MAXV, NONE},
     {P_VIEW, P_SPIN, P_LINES, NONE},

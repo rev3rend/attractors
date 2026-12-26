@@ -62,7 +62,7 @@ typedef struct {
 /* tools/find_strange.py 16 1993: L (bits a step) 0.12 .. 0.66, every axis spreading at least 1.4. The settings
  * vary the motion (RATE), the span (RANGE), the cloud's size (DEPTH, AGE FADE) and, for a few, a scale */
 static const fact_t FACT[NFACT] = {
-    {{-894, 1698, 631, -1969, 1045}, 80, 60, 16, 50, 10, 0, 0},
+    {{-894, 1698, 631, -1969, 1045}, 46, 60, 16, 50, 10, 0, 0},     /* (the power-on sound: 12 steps/s) */
     {{-902, 1934, 523, -1115, 1553}, 60, 48, 24, 40, 20, 1, 4},     /* pentatonic */
     {{1747, -1194, 1248, 985, 1961}, 90, 36, 32, 60, 0, 0, 0},
     {{116, 1500, 724, -1927, 1972}, 45, 24, 8, 30, 30, 1, 1},       /* major, slow */

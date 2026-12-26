@@ -33,8 +33,8 @@ ok(ex.web_sample_rate() === 44100, "sample rate 44100");
 ok(render(50) === 0, "silent with nothing held");
 
 ex.web_keys(1);
-const p = render(100);
-ok(p > 0.05 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
+const p = render(100);                       // (F01 at 12 steps/s: a thin cloud so soon after the key)
+ok(p > 0.02 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
 ok(leds()[14] === 1, "a key lights its LED");
 ex.web_keys(0);
 render(60);                                  // (the release's tail)
