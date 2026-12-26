@@ -46,7 +46,7 @@ static void label(char *d, unsigned max, uint32_t id)   /* "envelope attack", "r
         sp_cat(d, max, "sync rate");
         return;
     }
-    if (p != NPAGES && p != PG_HOME && p != PG_WAVE && p != PG_OUT && !str_eq(PAGE_NAME[p], PRM[id].name)) {
+    if (p != NPAGES && p != PG_HOME && p != PG_WAVE && p != PG_OUT && p != PG_DISP && !str_eq(PAGE_NAME[p], PRM[id].name)) {
         spk(d, max, PAGE_NAME[p]);
         sp_cat(d, max, " ");
     }

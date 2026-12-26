@@ -27,6 +27,7 @@ const STEPS = [                // Attractors (docs/SPEC.md): the view, every pag
   ['button', 'GLO', 200], ['shot', 'midi'],
   ['button', 'GLO', 200], ['shot', 'notes'],
   ['button', 'GLO', 200], ['shot', 'output'],
+  ['button', 'GLO', 200], ['shot', 'display'],
   ['button', 'ARP', 200], ['knob', 'KNOB 2', 40], ['knob', 'KNOB 3', 25], ['wait', 800], ['shot', 'wave'],
   ['knob', 'SELECT', 1], ['knob', 'KNOB 1', 60], ['wait', 800], ['shot', 'wave_h5'],
   ['button', 'HOME', 200], ['button', 'REC', 200], ['wait', 1500], ['shot', 'searched'],

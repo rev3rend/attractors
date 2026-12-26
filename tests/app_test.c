@@ -252,6 +252,8 @@ static void controls(void)
     press(B_GLO);
     check("GLO again: MIDI, NOTES OUT, OUTPUT", ui.page == PG_OUT);
     press(B_GLO);
+    check("... DISPLAY, GLO's LED still on", ui.page == PG_DISP && host_led[panel.btn[B_GLO]]);
+    press(B_GLO);
     check("... and round to CLOCK", ui.page == PG_CLOCK);
     press(B_HOME);
 
@@ -1313,6 +1315,18 @@ static void screen_stream(void)
           i == 240u * 240u && same);
     app_redraw = 1;                                     /* (the panel again) */
     frames(2);
+    {   /* the algorithm's hue: the stream's foreground colour follows it */
+        uint32_t alg0 = prm[P_ALGO], f = 0, a = 0;
+        uint16_t fg0 = dec_w[1][a1 + 9u];
+        algo_set(prm[P_ALGO] == AL_LORENZ ? AL_HENON : AL_LORENZ, 0);
+        frames(2);
+        ss_capture(30);
+        check("screen stream: a new ALGORITHM, its hue sent as the foreground (word 9)",
+              dec_half(dec_w[1], uh_n, 0, 1, &f, &a) && dec_w[1][a + 9u] == ALGO_HUE[prm[P_ALGO]] &&
+              dec_w[1][a + 9u] != fg0);
+        algo_set(alg0, 0);
+        frames(2);
+    }
 
     prm[P_SCROUT] = 0;
     frames(1);
@@ -2238,6 +2252,167 @@ static void sprott(void)
     quiet();
 }
 
+/* DISPLAY: 1D and 2D algorithms flat (no turn, no tilt), LINES, each algorithm its hue */
+static void display(void)
+{
+    static int16_t px0[TRAIL], py0[TRAIL];
+    uint32_t a, b, i, k, n, m, same, lit;
+    float dist[4];
+    quiet();
+    /* the hues: one each, all different, light enough for the 1-bit stream; drawn at once, a preset or CC too */
+    page_to(PG_EDIT);                            /* (the values' bars: the theme's colour) */
+    for (a = 0; a <= ALGO_MAX; a++) {
+        algo_set(a, 0);
+        ui.msg[0] = 0;
+        host_frame();
+        for (i = 0, lit = 0; i < 240u * 240u; i++)
+            lit += host_fb[i] == ALGO_HUE[a];
+        check(ALGO_N[a], T_THEME == ALGO_HUE[a] && lit > 20u &&
+                             so_lum(ALGO_HUE[a]) > so_lum(T_BG) + (255u - so_lum(T_BG)) / 5u + 40u);
+        for (b = 0; b < a; b++)
+            if (ALGO_HUE[b] == ALGO_HUE[a])
+                check("  a hue of its own", 0);
+    }
+    preset_apply(24);                            /* (F25: LORENZ) */
+    host_frame();
+    check("a preset of another algorithm: its hue", T_THEME == ALGO_HUE[AL_LORENZ] && ui.hue_algo == AL_LORENZ);
+    check("  the selection and tint follow it", T_SEL == ux_mix(T_BG, ALGO_HUE[AL_LORENZ], UI_SEL_PCT));
+
+    /* the flat view */
+    algo_set(AL_HENON, 0);
+    check("view: HENON 2D, LOGISTIC 1D, LORENZ 3D",
+          !strcmp(view_name(), "2D") && (algo_set(AL_LOGISTIC, 0), !strcmp(view_name(), "1D")) &&
+              (algo_set(AL_LORENZ, 0), prm[P_VIEW] = 0, !strcmp(view_name(), "3D")));
+    for (a = 0; a <= ALGO_MAX; a++) {            /* (SPROTT's types: by their axes) */
+        algo_set(a, 0);
+        if ((attr_axes(a) < 3u) != view_flat())
+            check("  flat exactly when it has fewer than 3 axes", 0);
+    }
+    algo_set(AL_HENON, 0);
+    prm[P_SPIN] = 100;
+    prm[P_VIEW] = 0;
+    prm[P_LINES] = 0;
+    page_to(PG_HOME);
+    fm1_in.notes = 1u << 12;
+    for (i = 0; i < 30u; i++) {
+        render(FS / 60u / CTL * CTL);
+        host_frame();
+    }
+    prm[P_RUN] = 0;                              /* (still: only the turn could move it) */
+    render(CTL);
+    project(0, 240, AREA_H, &ui.scale, 1000u);
+    memcpy(px0, ui.px, sizeof px0);
+    memcpy(py0, ui.py, sizeof py0);
+    project(2, 240, AREA_H, &ui.scale, 1500u);  /* (another time, another VIEW) */
+    check("2D: the same picture at any time and any VIEW (no turn)",
+          ui.npts > 20u && !memcmp(px0, ui.px, sizeof px0) && !memcmp(py0, ui.py, sizeof py0));
+    {
+        float a0, b0, a1, b1;
+        const int16_t *q = hist[(hist_n - 1u) % HN];
+        view_ab(0, 1, q, 0.6f, 0.8f, &a0, &b0);
+        view_ab(1, 0, q, 0.6f, 0.8f, &a1, &b1);
+        check("2D: x across, y up, no tilt (as XY)", a0 == a1 && b0 == b1);
+    }
+    n = sig_view();
+    fm1_ms += 100u;
+    check("2D with 3D SPIN: no new picture every frame", sig_view() == n);
+    press(B_HOME);
+    check("HOME on HOME, 2D: the view stays, \"2D: ONE FLAT VIEW\"", prm[P_VIEW] == 0u && !strcmp(ui.msg, "2D: ONE FLAT VIEW"));
+    algo_set(AL_LORENZ, 0);
+    for (i = 0; i < 30u; i++) {
+        prm[P_RUN] = 1;
+        render(FS / 60u / CTL * CTL);
+        host_frame();
+    }
+    prm[P_RUN] = 0;
+    project(0, 240, AREA_H, &ui.scale, 1000u);
+    memcpy(px0, ui.px, sizeof px0);
+    project(0, 240, AREA_H, &ui.scale, 1500u);
+    check("3D still turns", memcmp(px0, ui.px, sizeof px0) != 0);
+
+    /* LINES: LINEAR the states; SPLINE through every one; CUBIC and QUARTIC near them, QUARTIC the smoother */
+    prm[P_SPIN] = 0;
+    for (m = 0; m < 4u; m++) {
+        int32_t x0 = 32767, x1 = -32767, y0 = 32767, y1 = -32767, inside = 1;
+        uint32_t hit = 0;
+        float sum = 0.0f;
+        prm[P_LINES] = (uint8_t)m;
+        project(0, 240, AREA_H, &ui.scale, 0u);
+        for (k = 0; k < ui.npts; k++) {
+            uint32_t best = 0xFFFFFFFFu;
+            x0 = ui.px[k] < x0 ? ui.px[k] : x0;
+            x1 = ui.px[k] > x1 ? ui.px[k] : x1;
+            y0 = ui.py[k] < y0 ? ui.py[k] : y0;
+            y1 = ui.py[k] > y1 ? ui.py[k] : y1;
+            for (i = 0; i < ui.nl; i++) {
+                int32_t dx = ui.lx[i] - ui.px[k], dy = ui.ly[i] - ui.py[k];
+                uint32_t d = (uint32_t)(dx * dx + dy * dy);
+                best = d < best ? d : best;
+            }
+            hit += best == 0u;
+            sum += (float)best;
+        }
+        dist[m] = sum / (float)ui.npts;
+        for (i = 0; i < ui.nl; i++)
+            inside &= ui.lx[i] >= x0 - 1 && ui.lx[i] <= x1 + 1 && ui.ly[i] >= y0 - 1 && ui.ly[i] <= y1 + 1;
+        for (i = 0, same = 1; i + 1u < ui.nl; i++)
+            same &= ui.lk[i] <= ui.lk[i + 1u] && ui.lk[i] < ui.npts;
+        printf("   (%s: %u points for %u states, %u passed through, %.1f px^2 from them on average)\n", LINES_N[m],
+               ui.nl, ui.npts, hit, (double)dist[m]);
+        check(LINES_N[m], ui.npts > 30u && ui.nl <= TRAIL * LINE_SUB + 1u && same &&
+                              (m == 0u ? ui.nl == ui.npts && !memcmp(ui.lx, ui.px, ui.npts * 2u) && hit == ui.npts
+                               : m == 1u ? ui.nl > ui.npts && hit == ui.npts
+                                         : ui.nl > ui.npts && inside && hit < ui.npts));
+    }
+    check("QUARTIC smoother than CUBIC (further from the corners), both off the states", dist[3] > dist[2] && dist[2] > 0.0f);
+    {   /* build/shots/lines_<algo>_<mode>.png: a flow and a map as they play, each way of joining */
+        static const uint8_t F[2] = {24, 30};    /* (F25 LORENZ, F31 CLIFFORD) */
+        static const char *const NM[2] = {"lorenz", "clifford"};
+        char path[64];
+        for (a = 0; a < 2u; a++) {
+            quiet();
+            preset_apply(F[a]);
+            prm[P_RUN] = 1;
+            page_to(PG_HOME);
+            fm1_in.notes = 1u << 12;
+            for (i = 0; i < 90u; i++) {
+                render(FS / 60u / CTL * CTL);
+                host_frame();
+            }
+            prm[P_RUN] = 0;
+            for (m = 0; m < 4u; m++) {
+                prm[P_LINES] = (uint8_t)m;
+                host_clipped = 0;
+                app_redraw = 1;
+                host_frame();
+                check("  drawn inside the screen", host_clipped == 0);
+                snprintf(path, sizeof path, "build/shots/lines_%s_%s.png", NM[a], LINES_N[m]);
+                host_png(path);
+            }
+            fm1_in.notes = 0;
+        }
+    }
+    prm[P_LINES] = 3;
+    page_to(PG_DISP);
+    host_frame();
+    host_png("build/shots/page_display.png");
+    check("DISPLAY: VIEW, 3D SPIN, LINES", page_knob(PG_DISP, 0) == P_VIEW && page_knob(PG_DISP, 1) == P_SPIN &&
+                                                page_knob(PG_DISP, 2) == P_LINES && PRM_CC[P_LINES] == 9u);
+    algo_set(AL_CLIFFORD, 0);
+    host_frame();
+    {
+        char b[16];
+        prm_text(b, P_VIEW);
+        check("DISPLAY: VIEW on a 2D algorithm says 2D", !strcmp(b, "2D"));
+    }
+    prm[P_LINES] = 0;
+    prm[P_SPIN] = PRM[P_SPIN].def;
+    prm[P_RUN] = 1;
+    fm1_in.notes = 0;
+    page_to(PG_HOME);
+    quiet();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -2250,6 +2425,7 @@ int main(void)
     wave();
     algos();
     sprott();
+    display();
     usb_audio();
     reader();
     puts(failed ? "APP TEST FAILED" : "app test passed");

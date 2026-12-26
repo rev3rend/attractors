@@ -26,13 +26,14 @@ enum {
     P_H1,                                        /* WAVE (ARP): harmonics 1..16, 0..100 % (wave.c); a preset keeps them
                                                   * too (presets.c harm[]); appended, so an older record reads a sine */
     P_H16 = P_H1 + 15,
+    P_LINES,                                     /* GLO: DISPLAY, how the trail's points are joined (ui.c project) */
     NPRM
 };
 #define NHARM 16u
 enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_TARGET, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
-       F_NOTE };   /* how a value is shown */
-enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_WAVE,
-       NPAGES };
+       F_NOTE, F_VIEW };   /* how a value is shown */
+enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_DISP,
+       PG_WAVE, NPAGES };
 
 static volatile uint8_t prm[NPRM];
 
@@ -61,12 +62,23 @@ static const char *const AXES_N[3] = {"X", "XY", "XYZ"};
 static const char *const OUTPUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };   /* P_OUTPUT: the speaker, the USB audio input (a computer), both */
 static const char *const VIEW_N[4] = {"3D", "XY", "XZ", "YZ"};
+/* LINES: the trail's states joined by straight lines; a Catmull-Rom spline through them; a cubic or a quartic
+ * B-spline near them (smoother, the corners rounded off; it passes through none of them) */
+static const char *const LINES_N[4] = {"LINEAR", "SPLINE", "CUBIC", "QUARTIC"};
 static const char *const ALGO_N[9] = {"STRANGE", "LOGISTIC", "HENON", "LORENZ", "DE JONG", "CLIFFORD", "ROSSLER",
                                       "THOMAS", "SPROTT"};
 #define ALGO_MAX 8u              /* the last algorithm offered (attr.c AL_*: append only, the ids are stored) */
 static uint32_t attr_ncoef(uint32_t algo);       /* (attr.c: the algorithm's coefficients and their names) */
 static const char *attr_coef_name(uint32_t algo, uint32_t i);
 static int attr_drifts(uint32_t algo, uint32_t i);
+static uint32_t attr_axes(uint32_t algo);
+
+/* the view: a 1D or 2D algorithm has one, flat (its x and y; no turn, no tilt); VIEW keeps its value for a 3D one */
+static int view_flat(void) { return attr_axes(prm[P_ALGO]) < 3u; }
+static const char *view_name(void)
+{
+    return view_flat() ? (attr_axes(prm[P_ALGO]) < 2u ? "1D" : "2D") : VIEW_N[prm[P_VIEW] & 3u];
+}
 
 static const prm_t PRM[NPRM] = {
     [P_RATE] = {"RATE", 0, 100, 80, F_RATE, 0},          /* 0.5 .. 500 steps/s; 80: ~126/s */
@@ -107,7 +119,7 @@ static const prm_t PRM[NPRM] = {
     [P_OUTPUT] = {"OUTPUT", 0, 2, OUT_BOTH, F_ENUM, OUTPUT_N},
     [P_SCROUT] = {"SCREEN OUT", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_MAXV] = {"MAX VOICES", 3, MAXV_MAX, MAXV_MAX, F_INT, 0},
-    [P_VIEW] = {"VIEW", 0, 3, 0, F_ENUM, VIEW_N},
+    [P_VIEW] = {"VIEW", 0, 3, 0, F_VIEW, VIEW_N},
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
     [P_HOLD] = {"HOLD", 0, 1, 0, F_ENUM, ONOFF_N},
     [P_RUN] = {"RUN", 0, 1, 1, F_ENUM, ONOFF_N},
@@ -129,6 +141,7 @@ static const prm_t PRM[NPRM] = {
     [P_H1 + 13] = {"H14", 0, 100, 0, F_PCT, 0},
     [P_H1 + 14] = {"H15", 0, 100, 0, F_PCT, 0},
     [P_H1 + 15] = {"H16", 0, 100, 0, F_PCT, 0},
+    [P_LINES] = {"LINES", 0, 3, 0, F_ENUM, LINES_N},
 };
 
 /* MIDI CC for each parameter (0: none), in and out (CC OUT), 0..127 onto the parameter's range. Common meanings
@@ -136,7 +149,7 @@ static const prm_t PRM[NPRM] = {
  * rest in the undefined 14..31 and 85..90; tempo 106 and algorithm 81 as Blue Vocoder. The switches: HOLD on the
  * sustain pedal (64), FREEZE 80, SEARCH 83 (>= 64 searches). The coefficients A..H: 108..115 over -2..+2. WAVE's
  * harmonics H1..H16: 102..105, 116..119 (undefined), 87..90 (undefined), 92..95 (effect depths 2..5: unused here;
- * 120..127 are channel mode messages, never). The instrument's settings (channels, clock source, output) have none: a
+ * 120..127 are channel mode messages, never). LINES: 9 (undefined). The instrument's settings (channels, clock source, output) have none: a
  * CC must not cut off its own MIDI */
 static const uint8_t PRM_CC[NPRM] = {
     [P_RATE] = 14, [P_RANGE] = 15, [P_DEPTH] = 16, [P_LEVEL] = 7,
@@ -151,6 +164,7 @@ static const uint8_t PRM_CC[NPRM] = {
     [P_H1 + 4] = 116, [P_H1 + 5] = 117, [P_H1 + 6] = 118, [P_H1 + 7] = 119,
     [P_H1 + 8] = 87, [P_H1 + 9] = 88, [P_H1 + 10] = 89, [P_H1 + 11] = 90,
     [P_H1 + 12] = 92, [P_H1 + 13] = 93, [P_H1 + 14] = 94, [P_H1 + 15] = 95,
+    [P_LINES] = 9,                               /* (undefined) */
 };
 #define CC_HOLD 64
 #define CC_FREEZE 80
@@ -173,7 +187,7 @@ static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rou
 }
 
 static const char *const PAGE_NAME[NPAGES] = {"HOME", "EDIT", "EDIT 2", "SCALE", "ENVELOPE", "LFO DRIFT", "FX",
-                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT", "WAVE"};
+                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT", "DISPLAY", "WAVE"};
 static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RATE, P_RANGE, P_DEPTH, P_LEVEL},
     {K_COEF + 0, K_COEF + 1, K_COEF + 2, K_COEF + 3},
@@ -185,7 +199,8 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_CLKSRC, P_TEMPO, P_RMODE, P_NDIV},
     {P_MCHAN, P_OUTCH, P_OUTAXES, P_CCOUT},
     {P_VEL, P_NLEN, P_TRSIN, P_CLKOUT},
-    {P_OUTPUT, P_SCROUT, P_MAXV, P_SPIN},
+    {P_OUTPUT, P_SCROUT, P_MAXV, NONE},
+    {P_VIEW, P_SPIN, P_LINES, NONE},
     {P_H1, P_H1 + 1, P_H1 + 2, P_H1 + 3}};       /* (WAVE: the window of four, wave_win) */
 
 static uint8_t wave_win;                         /* WAVE: the four harmonics the knobs set, 4 x wave_win + 1 .. + 4 */
@@ -352,6 +367,9 @@ static void prm_text(char *b, uint32_t id)       /* the value as the screen show
             cat(b, "FROM Y");
         else
             unum(b, v);
+        break;
+    case F_VIEW:                                 /* (a flat algorithm: 1D, 2D, whatever VIEW holds) */
+        cat(b, view_name());
         break;
     case F_OCTN:
         snum(b, (int32_t)v - 3);

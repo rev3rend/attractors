@@ -31,6 +31,7 @@
 #define MINI_Y 84
 #define MINI 88
 #define TRAIL 128u               /* states drawn (the sounding ones, DEPTH, brighter) */
+#define LINE_SUB 6u              /* LINES: a curve's pieces between two states at most (one each 3 px) */
 #define MSG_MS 2000u
 #define SAVE_HOLD_MS 1000u
 #define LYAP_IDLE_MS 300u        /* the coefficients still this long: their L measured (EDIT 2) */
@@ -51,6 +52,10 @@ static struct {
     uint32_t coef_sig, coef_t;   /* the coefficients' last change (the Lyapunov estimate waits) */
     int16_t px[TRAIL], py[TRAIL];
     uint32_t npts;
+    int16_t lx[TRAIL * LINE_SUB + 1u], ly[TRAIL * LINE_SUB + 1u];   /* LINES: the curve, newest first */
+    uint8_t lk[TRAIL * LINE_SUB + 1u];           /* (the state each point belongs to: its colour) */
+    uint32_t nl;
+    uint8_t hue_algo;                            /* the algorithm the theme's hue is for (theme_algo) */
     int32_t master_avg;          /* the MASTER pot x 16, smoothed (0 with master_n 0: not read yet) */
     uint32_t master_n;           /* frames since ui_init (read every 4th, the first at once) */
     uint32_t shed_t;             /* load shedding's last look */
@@ -73,6 +78,34 @@ static uint16_t mix565(uint16_t a, uint16_t b, uint32_t t)   /* a -> b by t / 25
     return (uint16_t)(r << 11 | g << 5 | bl);
 }
 
+/* each ALGORITHM its own hue for the theme's colour (values, the trail, the selection), on CHAOS's black: which one
+ * plays, at a glance; and so in SCREEN OUT's stream, whose foreground is the theme's colour (scrout.c). Light
+ * enough that the 1-bit stream counts the trail as foreground (> a fifth of the way to white) */
+#define RGB565(r, g, b) (uint16_t)(((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3)
+static const uint16_t ALGO_HUE[ALGO_MAX + 1u] = {
+    RGB565(44, 226, 192),                        /* STRANGE: CHAOS's own aqua */
+    RGB565(255, 220, 60),                        /* LOGISTIC: yellow */
+    RGB565(255, 150, 40),                        /* HENON: orange */
+    RGB565(90, 150, 255),                        /* LORENZ: blue */
+    RGB565(255, 85, 85),                         /* DE JONG: red */
+    RGB565(255, 100, 210),                       /* CLIFFORD: pink */
+    RGB565(175, 120, 255),                       /* ROSSLER: violet */
+    RGB565(150, 230, 60),                        /* THOMAS: lime */
+    RGB565(70, 200, 255)};                       /* SPROTT: sky */
+
+static void theme_algo(void)                     /* the palette, its theme colour the algorithm's; every row redrawn */
+{
+    uint32_t a = prm[P_ALGO] <= ALGO_MAX ? prm[P_ALGO] : 0u;
+    palette_set(PAL_CHAOS);
+    ux.theme = ALGO_HUE[a];
+    ux.sel = ux_mix(ux.bg, ux.theme, UI_SEL_PCT);
+    ux.tint = ux_mix(ux.bg, ux.theme, UI_TINT_PCT);
+    ux.lane = ux_mix(ux.surf, ux.theme, 10);
+    ux.gen++;                                    /* (the screen stream's palette cache: stale) */
+    ui.hue_algo = (uint8_t)prm[P_ALGO];
+    ui.drawn_page = DRAW_ALL;
+}
+
 static uint32_t cpu_pct(void) { return audio_cpu_q8 * 100u / 256u; }
 
 static int edited(void)
@@ -81,27 +114,95 @@ static int edited(void)
 }
 
 /* ---------------------------------------------------------------- the view --- */
-/* the trail projected into a w x h box (FPU): ui.px / ui.py, newest first; the fit follows the trail's extent */
+/* the trail projected into a w x h box (FPU): ui.px / ui.py, newest first; the fit follows the trail's extent. A 1D or
+ * 2D algorithm: its x and y, flat, whatever VIEW and 3D SPIN say (no turn, no tilt). Then LINES joins them: ui.lx /
+ * ui.ly, the curve's points newest first, ui.lk the state each one belongs to (its colour) */
+static FM1_FPU void view_ab(uint32_t view, int flat, const int16_t *q, float ct, float st, float *a, float *b)
+{
+    float x = (float)q[0] * (1.0f / HQ), y = (float)q[1] * (1.0f / HQ), z = (float)q[2] * (1.0f / HQ);
+    if (flat) {
+        *a = x;
+        *b = y;
+    } else if (view == 0u) {                     /* (tilt 0.4 rad: the 3D view from a little above) */
+        float zr = -x * st + z * ct;
+        *a = x * ct + z * st;
+        *b = y * 0.921061f - zr * 0.389418f;
+    } else {
+        *a = view == 3u ? y : x;
+        *b = view == 1u ? y : z;
+    }
+}
+
+static FM1_FPU void curve(uint32_t mode, const float *fx, const float *fy, uint32_t cnt)
+{
+    uint32_t k, j, n = 0;
+    if (mode == 0u || cnt < 3u) {                /* LINEAR (and too few states for a curve) */
+        for (k = 0; k < cnt; k++) {
+            ui.lx[k] = (int16_t)fx[k];
+            ui.ly[k] = (int16_t)fy[k];
+            ui.lk[k] = (uint8_t)k;
+        }
+        ui.nl = cnt;
+        return;
+    }
+    for (k = 0; k + 1u < cnt; k++) {             /* the segment from state k to k + 1, its neighbours clamped */
+        uint32_t im2 = k >= 2u ? k - 2u : 0u, im1 = k ? k - 1u : 0u, ip2 = k + 2u < cnt ? k + 2u : cnt - 1u;
+        float dx = fx[k + 1u] - fx[k], dy = fy[k + 1u] - fy[k], len;
+        uint32_t ns;
+        dx = dx < 0.0f ? -dx : dx;
+        dy = dy < 0.0f ? -dy : dy;
+        len = dx > dy ? dx : dy;
+        ns = len < 3.0f ? 1u : len >= (float)(3u * LINE_SUB) ? LINE_SUB : (uint32_t)(len * (1.0f / 3.0f)) + 1u;
+        for (j = 0; j < ns + (k + 2u == cnt ? 1u : 0u); j++) {   /* (the last segment: its end too) */
+            float t = (float)j / (float)ns, t2 = t * t, t3 = t2 * t, w[5], x = 0.0f, y = 0.0f;
+            uint32_t i4[5] = {im2, im1, k, k + 1u, ip2}, i;
+            if (mode == 1u) {                    /* SPLINE: Catmull-Rom, through every state */
+                w[0] = 0.0f;
+                w[1] = 0.5f * (-t3 + 2.0f * t2 - t);
+                w[2] = 0.5f * (3.0f * t3 - 5.0f * t2 + 2.0f);
+                w[3] = 0.5f * (-3.0f * t3 + 4.0f * t2 + t);
+                w[4] = 0.5f * (t3 - t2);
+            } else if (mode == 2u) {             /* CUBIC: the uniform cubic B-spline */
+                float u = 1.0f - t;
+                w[0] = 0.0f;
+                w[1] = u * u * u * (1.0f / 6.0f);
+                w[2] = (3.0f * t3 - 6.0f * t2 + 4.0f) * (1.0f / 6.0f);
+                w[3] = (-3.0f * t3 + 3.0f * t2 + 3.0f * t + 1.0f) * (1.0f / 6.0f);
+                w[4] = t3 * (1.0f / 6.0f);
+            } else {                             /* QUARTIC: the uniform quartic B-spline, five states a piece */
+                float t4 = t2 * t2;
+                w[0] = (1.0f - 4.0f * t + 6.0f * t2 - 4.0f * t3 + t4) * (1.0f / 24.0f);
+                w[1] = (11.0f - 12.0f * t - 6.0f * t2 + 12.0f * t3 - 4.0f * t4) * (1.0f / 24.0f);
+                w[2] = (11.0f + 12.0f * t - 6.0f * t2 - 12.0f * t3 + 6.0f * t4) * (1.0f / 24.0f);
+                w[3] = (1.0f + 4.0f * t + 6.0f * t2 + 4.0f * t3 - 4.0f * t4) * (1.0f / 24.0f);
+                w[4] = t4 * (1.0f / 24.0f);
+            }
+            for (i = 0; i < 5u; i++) {
+                x += w[i] * fx[i4[i]];
+                y += w[i] * fy[i4[i]];
+            }
+            ui.lx[n] = (int16_t)x;
+            ui.ly[n] = (int16_t)y;
+            ui.lk[n] = (uint8_t)(t < 0.5f ? k : k + 1u);
+            n++;
+        }
+    }
+    ui.nl = n;
+}
+
 static FM1_FPU void project(uint32_t view, int32_t w, int32_t h, float *scale, uint32_t now_ms)
 {
+    static float fx[TRAIL], fy[TRAIL];
     uint32_t n = hist_n, from = hist_from, k, cnt = n - from;
+    int flat = view_flat();
     float th = (float)(now_ms % 1000000u) * (float)prm[P_SPIN] * 0.00002f, ct = f_cos(th), st = f_sin(th),
-          cp = 0.921061f, sp = 0.389418f, ext = 0.05f, fit;   /* (tilt 0.4 rad: the 3D view from a little above) */
+          ext = 0.05f, fit, a, b;
     if (cnt > TRAIL)
         cnt = TRAIL;
     if (cnt > HN)
         cnt = HN;
     for (k = 0; k < cnt; k++) {                  /* the extent first */
-        const int16_t *q = hist[(n - 1u - k) % HN];
-        float x = (float)q[0] * (1.0f / HQ), y = (float)q[1] * (1.0f / HQ), z = (float)q[2] * (1.0f / HQ), a, b;
-        if (view == 0u) {
-            float zr = -x * st + z * ct;
-            a = x * ct + z * st;
-            b = y * cp - zr * sp;
-        } else {
-            a = view == 3u ? y : x;
-            b = view == 1u ? y : z;
-        }
+        view_ab(view, flat, hist[(n - 1u - k) % HN], ct, st, &a, &b);
         a = a < 0.0f ? -a : a;
         b = b < 0.0f ? -b : b;
         ext = a > ext ? a : ext;
@@ -112,30 +213,26 @@ static FM1_FPU void project(uint32_t view, int32_t w, int32_t h, float *scale, u
     if (*scale > fit * 1.02f)
         *scale = fit;                            /* (but never out of the box) */
     for (k = 0; k < cnt; k++) {
-        const int16_t *q = hist[(n - 1u - k) % HN];
-        float x = (float)q[0] * (1.0f / HQ), y = (float)q[1] * (1.0f / HQ), z = (float)q[2] * (1.0f / HQ), a, b;
-        if (view == 0u) {
-            float zr = -x * st + z * ct;
-            a = x * ct + z * st;
-            b = y * cp - zr * sp;
-        } else {
-            a = view == 3u ? y : x;
-            b = view == 1u ? y : z;
-        }
-        ui.px[k] = (int16_t)((float)(w / 2) + a * *scale);
-        ui.py[k] = (int16_t)((float)(h / 2) - b * *scale);
+        view_ab(view, flat, hist[(n - 1u - k) % HN], ct, st, &a, &b);
+        fx[k] = (float)(w / 2) + a * *scale;
+        fy[k] = (float)(h / 2) - b * *scale;
+        ui.px[k] = (int16_t)fx[k];
+        ui.py[k] = (int16_t)fy[k];
     }
     ui.npts = cnt;
+    curve(prm[P_LINES], fx, fy, cnt);
 }
 
 static void draw_trail(int32_t ox, int32_t oy)   /* into the canvas, offset; oldest first */
 {
     uint32_t k, depth = snd.depth ? snd.depth : 1u;
-    for (k = ui.npts; k-- > 1u;) {
+    uint16_t col[TRAIL];
+    for (k = 0; k < ui.npts; k++) {
         uint32_t t = k < depth ? 40u + 120u * k / depth : 170u + 70u * (k - depth) / (TRAIL - depth + 1u);
-        cv_line(ox + ui.px[k], oy + ui.py[k], ox + ui.px[k - 1u], oy + ui.py[k - 1u],
-                mix565(k < depth ? T_THEME : T_MID, T_BG, t > 240u ? 240u : t));
+        col[k] = mix565(k < depth ? T_THEME : T_MID, T_BG, t > 240u ? 240u : t);
     }
+    for (k = ui.nl; k-- > 1u;)
+        cv_line(ox + ui.lx[k], oy + ui.ly[k], ox + ui.lx[k - 1u], oy + ui.ly[k - 1u], col[ui.lk[k]]);
     if (ui.npts)
         cv_rect(ox + ui.px[0] - 1, oy + ui.py[0] - 1, 3, 3, T_ACCENT);
 }
@@ -156,7 +253,7 @@ static void draw_view(void)                      /* HOME: the trail in two strip
         cv_begin(240, STRIP_H, T_BG);
         draw_trail(0, -(int32_t)(s * STRIP_H));
         if (!s) {
-            cv_text(4, 2, &AF_S, VIEW_N[prm[P_VIEW] & 3u], T_MID);
+            cv_text(4, 2, &AF_S, view_name(), T_MID);
             if (snd.note_now) {
                 note_name(b, snd.note_now);
                 cv_text_r(236, 2, &AF_S, b, T_TEXT, T_BG);
@@ -182,11 +279,11 @@ static uint32_t sig_view(void)
 {
     uint32_t h = hmix(2166136261u, hist_n);
     h = hmix(h, hist_from);
-    h = hmix(h, prm[P_VIEW]);
+    h = hmix(h, prm[P_VIEW] | (uint32_t)view_flat() << 2 | (uint32_t)prm[P_LINES] << 3);
     h = hmix(h, snd.note_now);
     h = hmix(h, (uint32_t)srch.active << 1 | prm[P_RUN]);
     h = hmix(h, snd.depth);
-    if (prm[P_VIEW] == 0u && prm[P_SPIN])        /* turning: a new picture every frame */
+    if (prm[P_VIEW] == 0u && prm[P_SPIN] && !view_flat())   /* turning: a new picture every frame */
         h = hmix(h, fm1_ms);
     return h;
 }
@@ -407,6 +504,7 @@ static const char *const HINT[NPAGES][2] = {
     {"MIDI IN AND OUT", "CC OUT: EVERY KNOB AS A CC"},
     {"THE ATTRACTOR PLAYS MIDI NOTES", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
     {"", "SCREEN OUT: THE SCREEN ON USB 3-4"},          /* (line 1: the USB state, usb_text) */
+    {"HOME AGAIN: THE NEXT VIEW", "1D AND 2D: ONE FLAT VIEW"},
     {"", "SELECT: THE FOUR THE KNOBS SET"},              /* (line 1: the four values, wave_foot) */
 };
 
@@ -913,7 +1011,7 @@ static void leds(void)
     fm1_led_key(panel.btn[B_ENV], pg == PG_ENV);
     fm1_led_key(panel.btn[B_LFO], pg == PG_LFO);
     fm1_led_key(panel.btn[B_FX], pg == PG_FX);
-    fm1_led_key(panel.btn[B_GLO], pg >= PG_CLOCK && pg <= PG_OUT);
+    fm1_led_key(panel.btn[B_GLO], pg >= PG_CLOCK && pg <= PG_DISP);
     fm1_led_key(panel.btn[B_SAVE], pg == PG_SAVE);
     fm1_led_key(panel.btn[B_OCTDN], prm[P_OCT] < 3u);
     fm1_led_key(panel.btn[B_OCTUP], prm[P_OCT] > 3u);
@@ -994,7 +1092,9 @@ static void ui_frame(void)
             ui.home_down = 1;
             ui.home_long = 0;
             ui.home_t0 = fm1_ms;
-            if (ui.page == PG_HOME) {
+            if (ui.page == PG_HOME && view_flat())
+                msg(attr_axes(prm[P_ALGO]) < 2u ? "1D: ONE FLAT VIEW" : "2D: ONE FLAT VIEW");
+            else if (ui.page == PG_HOME) {
                 prm[P_VIEW] = (uint8_t)((prm[P_VIEW] + 1u) & 3u);
                 ui.scale = 0.0f;
                 send_cc(P_VIEW);
@@ -1012,7 +1112,7 @@ static void ui_frame(void)
         if (pressed & panel_mask(B_FX))
             page_to(PG_FX);
         if (pressed & panel_mask(B_GLO))
-            page_to(ui.page >= PG_CLOCK && ui.page < PG_OUT ? ui.page + 1u : PG_CLOCK);
+            page_to(ui.page >= PG_CLOCK && ui.page < PG_DISP ? ui.page + 1u : PG_CLOCK);
         if (pressed & panel_mask(B_ARP))         /* ARP: WAVE */
             page_to(PG_WAVE);
         if (pressed & panel_mask(B_PLAY)) {
@@ -1061,6 +1161,8 @@ static void ui_frame(void)
     search_frame();
     lyap_frame();
     wave_frame();                                /* WAVE: a slice of a new table, if the harmonics changed */
+    if (prm[P_ALGO] != ui.hue_algo)              /* (ALGORITHM, a preset, a CC, a loaded record) */
+        theme_algo();
     leds();
     ui_draw();
 }
@@ -1070,7 +1172,7 @@ static void ui_init(void)
     ui.boot_ms = fm1_ms;
     ui.master_n = 0;
     ui_master();                                 /* the level before the audio starts (app_init: no burst, no gap) */
-    palette_set(PAL_CHAOS);
+    theme_algo();
     ui.page = PG_HOME;
     ui.drawn_page = DRAW_ALL;
     lcd_fill(0, 0, 240, 240, T_BG);

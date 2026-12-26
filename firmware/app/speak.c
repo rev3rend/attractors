@@ -286,7 +286,7 @@ static void spk_page(char *d, unsigned max)      /* "envelope page. attack 25 mi
     switch (ui.page) {
     case PG_HOME:
         sp_cat(d, max, ", view");
-        spk(d, max, VIEW_N[prm[P_VIEW] & 3u]);
+        spk(d, max, view_name());
         break;
     case PG_EDIT:
         sp_cat(d, max, ", the coefficients");
@@ -474,7 +474,7 @@ static void speak_frame(void)
     if (prm[P_VIEW] != sk.view) {                /* HOME on HOME: the next view */
         sk.view = prm[P_VIEW];
         sp_cat(d, sizeof d, "view");
-        spk(d, sizeof d, VIEW_N[prm[P_VIEW] & 3u]);
+        spk(d, sizeof d, view_name());
         sr_later(d, SR_NOW, 120u, fm1_ms);
         return;
     }

@@ -31,13 +31,13 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | PLAY | RUN / FREEZE: freeze stops the iteration (the bank holds its current pitches, the trail stops); again resumes. LED on while running. A MIDI Start / Continue / Stop does the same when following a clock. |
 | REC | SEARCH: finds a new chaotic attractor for the current algorithm (random coefficients kept only if bounded and the Lyapunov exponent is positive, as Sprott's search); the trail restarts, the coefficients show on screen ("SEARCH: FOUND", or "NONE FOUND" after the try limit). The result can be saved as a preset. SPROTT: random codes of the type set (A..Y each, as his searches), as many a frame as a budget allows (most run away in a few steps). A preset or ALGORITHM stops a SEARCH that is running. |
 | SEQ | HOLD on/off: the last key keeps sounding after release; off releases it. LED on while held (as the other firmwares' note hold). MIDI notes out are always on (until 2026-12-26 SEQ switched them). |
-| HOME | The HOME page; pressed again on HOME, cycles the view 3D → XY → XZ → YZ → 3D. |
+| HOME | The HOME page; pressed again on HOME, cycles the view 3D → XY → XZ → YZ → 3D. A 1D or 2D algorithm has one flat view (its x and y), so HOME again only says "2D: ONE FLAT VIEW". |
 | EDIT | The coefficients page: KNOB 1..4 = the algorithm's first four (A..D; R; SIGMA, RHO, BETA, DT), each in its own range and step; SELECT on this page pages to EDIT 2 (STRANGE's E, L, the equations). SPROTT: TYPE (the code's first letter: a code of that type, all 0, and SEARCH starts), AT (which coefficient, 1..M), VALUE (that coefficient's character, ! .. ~: −4.4..+4.9), DT (the flows' step; a map: "-"); EDIT 2 shows the type in words and the whole code, AT's character selected. |
 | SCL | The scale page: QUANTIZE (OFF / ON), SCALE (CHROMATIC, MAJOR, MINOR, DORIAN, PENTA MAJ, PENTA MIN, WHOLE TONE, HARM MINOR, OCTAVES, FIFTHS), ROOT (C..B; default: follows the key), MIDI SNAP (MIDI notes always on semitones: fixed on). |
 | ENV | ATTACK (1 ms..5 s), RELEASE (1 ms..10 s), AGE FADE (how much older states drop in level: 0 % flat .. 100 % steep), GLIDE (0..2 s, per oscillator, and for the centre). |
 | LFO | Coefficient drift: RATE (0.01..5 Hz), DEPTH (0..100 %: up to ± an eighth of the coefficient's range, STRANGE's ±0.5), TARGET (a coefficient by the algorithm's name, ALL; NONE for one it lacks), SHAPE (SINE, TRIANGLE, RANDOM). The attractor morphs slowly. |
 | FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
-| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound), 3D SPIN (the 3D view's rotation). |
+| GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), OUT AXES (X / XY / XYZ on consecutive channels), CC OUT (on/off); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound); **DISPLAY**: VIEW (3D / XY / XZ / YZ; 1D or 2D on a flat algorithm), 3D SPIN (the 3D view's rotation; moved here from OUTPUT 2026-12-26), LINES (LINEAR / SPLINE / CUBIC / QUARTIC: how the trail's states are joined). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
 | ALGORITHM | Picks the algorithm: STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, SPROTT (his codes). Its own coefficients at their classic values, the sound's other settings kept, no preset; the trail restarts; CC 81. |
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
@@ -50,8 +50,12 @@ described under Timing.
 
 ## Screens
 
-All screens: dark background (black), one accent colour (a cyan-green) for the trail, text and values, dimmer shades
-for older trail segments and inactive labels. Top status row: the algorithm, the preset (EDITED), the octave, HOLD,
+All screens: dark background (black), one theme colour for the trail, values, bars and the algorithm's name, dimmer
+shades for older trail segments and inactive labels. The theme colour is the algorithm's own hue, so which one plays
+shows at a glance: STRANGE aqua (the CHAOS palette's cyan-green), LOGISTIC yellow, HENON orange, LORENZ blue, DE JONG
+red, CLIFFORD pink, ROSSLER violet, THOMAS lime, SPROTT sky blue. It changes with ALGORITHM, a preset, CC 81 or a
+loaded record, and so does SCREEN OUT's foreground colour (the 1-bit stream's word 9: the theme colour), each hue
+light enough to count as lit there. Top status row: the algorithm, the preset (EDITED), the octave, HOLD,
 FREEZE, CLK, the sines sounding, CPU %; a message (2 s) takes the whole top bar. Bottom row: the page's four values with names and short bars. Everything readable as text by the screen
 reader, and high-contrast for the 1-bit screen stream (a pixel is lit when it is a fifth of the way to white).
 
@@ -61,7 +65,13 @@ The middle of the screen (240 × 160) draws the attractor's last 128 states as a
 `lineto`), the DEPTH states still sounding in the theme colour and brighter, the older ones dimmer, fading with age,
 the newest state a small white square. Views: **3D** (slowly
 auto-rotating projection, like `jit.gl.handle @auto_rotate 1`), **XY**, **XZ**, **YZ** (flat projections, no
-rotation). The view auto-scales to the attractor's running extent. The view name in a corner. The view area redraws
+rotation). A 1D or 2D algorithm (LOGISTIC, HENON, DE JONG, CLIFFORD; SPROTT's types A..H and the special cases
+Y..^) is drawn flat whatever VIEW and 3D SPIN say: x across, y up, no turn and no tilt, and the corner says 1D or 2D
+(a 1D map's y is the x before it). LINES (GLO: DISPLAY) joins the states: **LINEAR** straight lines (as the patch);
+**SPLINE** a Catmull-Rom spline through every state; **CUBIC** a uniform cubic B-spline and **QUARTIC** a uniform
+quartic B-spline near them (each smoother, the corners rounded off, passing through no state). A curve has up to 6
+pieces between two states (one every 3 px; ~770 points at most), each coloured as the state it is nearest; computed
+once a frame with the projection. The view auto-scales to the attractor's running extent. The view name in a corner. The view area redraws
 every frame it changes (at the SPI's pace, ~15–20 frames/s); the rows only when their values change.
 
 ### EDIT, EDIT 2
@@ -258,6 +268,7 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 21, 22 | LFO TARGET, SHAPE | 23, 24, 25 | SIZE, SPREAD, DAMP |
 | 91 | REVERB | 26, 27, 28 | RATE MODE, RATE (sync), NOTE DIV |
 | 81 | ALGORITHM | 29, 30, 31 | VELOCITY, LENGTH, 3D SPIN |
+| 9 | LINES (undefined CC) | | |
 | 106 | TEMPO | 85, 86 | VIEW, OCTAVE |
 | 64 | HOLD (>= 64 on) | 80 | FREEZE (>= 64 frozen) |
 | 102..105 | WAVE H1..H4 | 83 | SEARCH (>= 64) |
@@ -279,7 +290,7 @@ test); the EDIT pages and L; SCL's scales; the LFO drift; 16 factory presets, 32
 Change; the settings record; MIDI notes out (then on SEQ; always on since 2026-12-26), CCs in and out, CLOCK OUT.
 Since: the MASTER pot, load shedding, the reverb and equal-power SPREAD, USB audio and SCREEN OUT (milestones 2, 6,
 7); the algorithm's name is STRANGE; WAVE (milestone 10); the screen reader and the synthaccess file (milestone 8);
-the classics LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, then ROSSLER and THOMAS, then SPROTT (milestone 9).
+the classics LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, then ROSSLER and THOMAS, then SPROTT (milestone 9); the DISPLAY page (1D and 2D drawn flat, LINES), each algorithm its hue (milestone 11).
 
 Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
 bank's inner loop is 10 instructions a sine a sample (`fm1_alnk0_irq`: load, multiply, shift, accumulate, two adds):
@@ -347,3 +358,6 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
       version; older records load as a plain sine); the factory presets stay sines unless chosen otherwise.
     - **Tests:** the table against a direct GEN10 sum; no click at the swap; the refill never stalls a frame; the
       band-limited copies' spectra; old records load as a sine.
+11. **Display** (built 2026-12-26; to see on the unit): 1D and 2D algorithms drawn flat (no turn, no tilt); LINES
+    (LINEAR, SPLINE, CUBIC, QUARTIC) on a new GLO page, DISPLAY, with VIEW and 3D SPIN; each ALGORITHM its own hue,
+    in SCREEN OUT's stream too. To check on the unit: the curves' cost a frame at DEPTH 64 (the view's frame rate).
