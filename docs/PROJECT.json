@@ -1,0 +1,16 @@
+{
+  "name": "ATTRACTORS",
+  "title": "Attractors",
+  "description": "A generative oscillator-bank synthesizer for the M-VAVE FM-1 after Sprott's Strange Attractors: each state of a chaotic attractor becomes sine pitches that keep sounding as a fading cloud, drawn live on screen and sent as MIDI notes.",
+  "kind": "synth",
+  "version": "0.1",
+  "authors": "R. Luke DuBois",
+  "year": 2026,
+  "app_id": "0xC39AA03B",
+  "features": {
+    "trs_midi": true,
+    "ci": true,
+    "graphify": true
+  },
+  "made": "2026-12-25"
+}
