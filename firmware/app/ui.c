@@ -245,7 +245,7 @@ static void draw_status(void)
     x = chip(x, "HOLD", prm[P_HOLD]);
     x = chip(x, prm[P_RUN] ? "RUN" : "FREEZE", !prm[P_RUN]);
     chip(x, "CLK", snd.following);
-    cat(unum(b, snd.sines), " SINES");
+    cat(unum(b, snd.sines), " OSCS");             /* the oscillators sounding */
     cv_text_r(236, 1, &AF_S, b, snd.shedding ? T_ACCENT : T_MID, T_BG);   /* (the accent: load shedding) */
     cv_blit(0, STAT_Y);
 }

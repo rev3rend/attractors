@@ -97,7 +97,7 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   and the UI, about **150–250 sines at 44.1 kHz** (the patch's 3 × 500 does not fit). The cap (`MAX VOICES`) is a
   compile-time maximum (start: 192 = 3 × 64) found by measurement on the unit (`audio_cpu_q8`) and in the emulator,
   with load shedding: the CPU looked at every 200 ms; above 80 % the effective depth drops by an eighth (4 states
-  stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the SINES count is in the accent. Any
+  stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the OSCS count (the oscillators sounding) is in the accent. Any
   change of the depth (DEPTH, MAX VOICES, shedding) goes one state a block, the oldest faded out for a block first.
 - **The wavetable:** every sine is read from one table of 16 384 entries (Q15, 32 KB of pool, on-chip SRAM), the
   phase's top 14 bits, no interpolation: the truncation's spurs lie ~84 dB under each sine (1 024 entries until
