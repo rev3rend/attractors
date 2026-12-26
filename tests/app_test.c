@@ -419,7 +419,11 @@ static void sound(void)
     uint32_t i, frames = FS / CTL * CTL, n0, pkt, ons, offs;
     double f0 = 174.614, lo, off;
     host_nor_erase();
-    power_cycle();
+    memset((void *)&snd, 0, sizeof snd);
+    memset(&ui, 0, sizeof ui);
+    host_boot();                                 /* (app_init only: no frame yet) */
+    check("power-on: MASTER read before the audio starts", snd.master_q8 == 256);
+    host_frame();
     quiet();
     render(1024);
     check("silence with nothing held", peak(buf, 1024) == 0);
@@ -448,6 +452,26 @@ static void sound(void)
         check("F3 held: z on the key (174.6 Hz), on the right (SPREAD 100)", zr > 4000.0 && zr > 50.0 * off && zl < zr * 0.05);
         check("... x 10.1 semitones below (97.5 Hz), on the left", xl > 4000.0 && xr < xl * 0.05);
         check("... y an octave below (RANGE 48, y = -1), half in each", lo > 2000.0 && goertzel(buf, frames, 1, f0 / 2.0) > 2000.0);
+    }
+    {   /* MASTER: the pot scales the output, an audio taper (half way: a quarter), down to silence */
+        double full = goertzel(buf, frames, 1, f0), half;
+        uint32_t k;
+        host_adc[FM1_ADC_MASTER] = 512;
+        for (k = 0; k < 400u; k++)
+            host_frame();
+        render(frames);
+        half = goertzel(buf, frames, 1, f0);
+        check("MASTER half way: a quarter of the level (-12 dB, +-1.5 dB)", half > full * 0.21 && half < full * 0.30);
+        host_adc[FM1_ADC_MASTER] = 0;
+        for (k = 0; k < 400u; k++)
+            host_frame();
+        render(2048);
+        check("MASTER at 0: silent", peak(buf, 2048) == 0);
+        host_adc[FM1_ADC_MASTER] = 1023;
+        for (k = 0; k < 400u; k++)
+            host_frame();
+        render(2048);
+        check("MASTER back up: full again", snd.master_q8 == 256);
     }
     check("1 state x 3 axes sounding", snd.sines == 3u);
     check("peak within Q15, not too quiet", peak(buf, frames) <= 32767 && peak(buf, frames) > 4000);
@@ -640,6 +664,7 @@ int main(void)
 {
     if (system("mkdir -p build/shots"))
         return 1;
+    host_adc[FM1_ADC_MASTER] = 1023;             /* MASTER all the way up (the levels below are at full scale) */
     screens();
     controls();
     storage();

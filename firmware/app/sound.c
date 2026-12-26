@@ -12,7 +12,7 @@
  *   - the bank: DEPTH slots x one sine per axis, phase-continuous; a slot's pitch is a ratio (Q16) to the centre's,
  *     gliding (GLIDE), so a new key retunes the whole cloud at once; its level falls with its age (AGE FADE) and
  *     moves linearly across the block (oscbank~'s smoothing: no clicks when a slot is rewritten)
- *   - the envelope (ATTACK / RELEASE, asymptotic), SPREAD (x left, y centre, z right), saturation to Q15.
+ *   - the envelope (ATTACK / RELEASE, asymptotic), SPREAD (x left, y centre, z right), MASTER, saturation to Q15.
  * Floats only in the per-block control (FM1_FPU); the per-sample loop is integers: a 1024-point sine table. */
 #define KEY0 53u                 /* note key 0 is F3 */
 #define NSTACK 16u
@@ -41,6 +41,7 @@ static struct {
     volatile uint8_t sines;      /* sines sounding (slots filled x axes) */
     volatile uint8_t following;  /* a MIDI clock is being followed */
     volatile uint32_t steps;     /* steps taken (the screen's pulse) */
+    volatile int32_t master_q8;  /* the MASTER pot, 0 .. 256 (ui.c ui_master; 0 until its first reading: no burst) */
     /* the notes: mono, last-note priority */
     uint8_t st_id[NSTACK], st_note[NSTACK], nst;   /* id: key k, or 32 + a MIDI note */
     uint32_t last_keys;
@@ -441,6 +442,7 @@ static void snd_block(int32_t *out, uint32_t n)
     static int32_t amp_t[DEPTH_MAX];
     int32_t acc[NAX_MAX][CTL], g0, g1, pan[6];
     uint32_t pkt, src, keys = fm1_in.notes, chg, i, s, a, nf;
+    int32_t master = snd.master_q8;
     if (n > CTL)
         n = CTL;
     while (midi_in_take(&pkt, &src))
@@ -511,8 +513,8 @@ static void snd_block(int32_t *out, uint32_t n)
             l += (acc[a][i] * pan[2u * a]) >> 15;
             r += (acc[a][i] * pan[2u * a + 1u]) >> 15;
         }
-        l = (int32_t)(((int64_t)l * g) >> 15);
-        r = (int32_t)(((int64_t)r * g) >> 15);
+        l = (int32_t)(((int64_t)l * g * master) >> 23);   /* the envelope (Q15), then MASTER (/256) */
+        r = (int32_t)(((int64_t)r * g * master) >> 23);
         out[2u * i] = l > 32767 ? 32767 : l < -32767 ? -32767 : l;
         out[2u * i + 1u] = r > 32767 ? 32767 : r < -32767 ? -32767 : r;
     }

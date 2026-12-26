@@ -46,6 +46,8 @@ static struct {
     uint32_t coef_sig, coef_t;   /* the coefficients' last change (the Lyapunov estimate waits) */
     int16_t px[TRAIL], py[TRAIL];
     uint32_t npts;
+    int32_t master_avg;          /* the MASTER pot x 16, smoothed (0 with master_n 0: not read yet) */
+    uint32_t master_n;           /* frames since ui_init (read every 4th, the first at once) */
 } ui;
 
 static void msg(const char *s)
@@ -612,6 +614,24 @@ static void midi_up_frame(void)                  /* what the ISR passed up: CCs,
     }
 }
 
+/* the MASTER pot (hal/fm1_adc.h: 0..1023), every 4th frame: smoothed (1/16), then an audio taper (squared: half
+ * way is a quarter, -12 dB), with a little hysteresis so the ADC's noise does not move it; the ends exact */
+static void ui_master(void)
+{
+    int32_t v, q;
+    if (ui.master_n++ & 3u)
+        return;
+    v = fm1_adc_read(FM1_ADC_MASTER);
+    if (v < 0)
+        return;
+    ui.master_avg = ui.master_n == 1u ? v << 4 : ui.master_avg + v - (ui.master_avg >> 4);
+    q = (ui.master_avg >> 4) * 257 >> 10;        /* 0 .. 256, linear */
+    q = q * q >> 8;                              /* the taper */
+    q = q > 256 ? 256 : q < 2 ? 0 : q;
+    if (q - snd.master_q8 > 1 || snd.master_q8 - q > 1 || q == 0 || q == 256)
+        snd.master_q8 = q;
+}
+
 static void page_to(uint32_t p)
 {
     ui.page = (uint8_t)p;
@@ -657,6 +677,7 @@ static void ui_frame(void)
              released = ~buttons & ui.last_buttons, k;
     int32_t e;
     ui.last_buttons = buttons;
+    ui_master();
     midi_up_frame();
     /* SAVE: a tap opens the SAVE screen; held 1 s stores every setting */
     if (pressed & panel_mask(B_SAVE) && ui.page != PG_SAVE) {
@@ -757,6 +778,8 @@ static void ui_frame(void)
 
 static void ui_init(void)
 {
+    ui.master_n = 0;
+    ui_master();                                 /* the level before the audio starts (app_init: no burst, no gap) */
     palette_set(PAL_CHAOS);
     ui.page = PG_HOME;
     ui.drawn_page = DRAW_ALL;
