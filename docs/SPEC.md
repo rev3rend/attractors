@@ -99,6 +99,9 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   with load shedding: the CPU looked at every 200 ms; above 80 % the effective depth drops by an eighth (4 states
   stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the SINES count is in the accent. Any
   change of the depth (DEPTH, MAX VOICES, shedding) goes one state a block, the oldest faded out for a block first.
+- **The wavetable:** every sine is read from one table of 16 384 entries (Q15, 32 KB of pool, on-chip SRAM), the
+  phase's top 14 bits, no interpolation: the truncation's spurs lie ~84 dB under each sine (1 024 entries until
+  2026-12-25: ~60 dB). Filled with a sine at power-on; milestone 10 lets it hold any harmonic mix.
 - **Pitch:** each axis value is mapped from the attractor's range (auto-tracked running extent; −2..+2 for
   STRANGE as in the patch's `scale -2. 2. 40 100`) to ±RANGE/2 semitones around the centre (the held key, +OCT),
   continuously (as `mtof`), or quantized to SCALE when QUANTIZE is on. Range clamp: 20 Hz..16 kHz.
@@ -218,6 +221,10 @@ rotate at every step, so several slots of one pitch beat at the step rate (AGE F
 - The CC numbers (chosen with the synthaccess map, avoiding the siblings' collisions only where it matters).
 - Preset names beyond "algorithm + number".
 
+- Milestone 10 (WAVE): which button reaches the page (proposed: SCL pressed on SCL; every button has a page now);
+  whether the drawbars get MIDI CCs (16 more: 102..105 and 116..127 are free) or one NRPN; organ steps (0..8,
+  -3 dB a step, as a Hammond's) or 0..100 %; and whether a swap that clicks needs the crossfade (measure first).
+
 ## Out of scope for v1
 
 Audio input (the FM-1 has none; the USB audio input is not used), polyphony (several clouds at once), the patch's
@@ -237,3 +244,25 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 8. **Accessibility:** the screen reader and the synthaccess file.
 9. **More algorithms:** Sprott's maps (A–P), flows (Q–X), special cases (Y–^), classics, one at a time, each with
    its search and factory presets.
+10. **Waveforms (WAVE, after Music N's GEN10):** the bank's table becomes any sum of harmonics, so every sine of the
+    cloud is the same richer partial-set.
+    - **The page:** 16 drawbars, harmonics 1..16, drawn as vertical bars under the resulting cycle; SELECT moves a
+      window of four, KNOB 1..4 set those four (0..8, as an organ's, or 0..100 %: see Open questions); a few starting
+      shapes on PRESETS while the page is open (SINE, ORGAN 888000000, ODD 1/n "square", ALL 1/n "saw", BELL).
+    - **GEN10:** table[i] = sum over h of a_h sin(2 pi h i / N), computed in integers from the sine table itself
+      (entry (i h) mod N: no sin calls), then scaled so its peak is full scale (no clipping; the level a little under a
+      sine's for many harmonics, the bank's gain left as is).
+    - **Asynchronous refill, no glitch:** two tables (double buffer, 64 KB): the main loop fills the back one a slice
+      a frame (16 384 x up to 16 harmonics ~ 262 k multiply-adds, a few frames), the drawbars' changes coalesced (a
+      turn while it fills restarts it); when done it asks the ISR (volatile) to swap the pointer at a block boundary.
+      The ISR's inner loop is unchanged (10 instructions a sine a sample). A swap changes every sine's shape at once:
+      measured for clicks; if they are heard, a crossfade over one or two blocks (both tables read, ~2x the bank's
+      cost for ~1.5 ms; shedding covers it).
+    - **Aliasing:** harmonic h of a sine at f folds back above 22.05 kHz (h f > Nyquist): with 16 harmonics, any pitch
+      above ~1.4 kHz. Band-limited copies (mip-maps: the table again with only the harmonics that fit, per octave above
+      ~700 Hz, 3..4 levels at 4 096 entries each) chosen per sine per block from its increment: no cost in the inner
+      loop, ~32..64 KB more pool. Measured first: the cloud's pitches mostly sit below 1 kHz.
+    - **Stored:** the 16 drawbars are part of the sound: in the presets and the settings record (a new record
+      version; older records load as a plain sine); the factory presets stay sines unless chosen otherwise.
+    - **Tests:** the table against a direct GEN10 sum; no click at the swap; the refill never stalls a frame; the
+      band-limited copies' spectra; old records load as a sine.

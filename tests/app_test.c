@@ -437,6 +437,19 @@ static void sound(void)
     render(1024);
     check("silence with nothing held", peak(buf, 1024) == 0);
 
+    {   /* the sine table: read as the bank reads it (the phase's top SINE_BITS), against the true sine: the worst error
+         * a step's slope (2 pi / 16384 of full scale: 12.6 LSB) and rounding, under 14 LSB (-67 dB peak; the spurs lower) */
+        uint32_t k, ph = 12345u;
+        double worst = 0;
+        for (k = 0; k < 200000u; k++) {
+            double e;
+            ph = ph * 1664525u + 1013904223u;
+            e = fabs(sintab[ph >> (32u - SINE_BITS)] - 32767.0 * sin(6.283185307179586 * (double)ph / 4294967296.0));
+            worst = e > worst ? e : worst;
+        }
+        printf("   (sine table: %u entries, worst error %.1f LSB)\n", 1u << SINE_BITS, worst);
+        check("sine table: 16384 entries, worst error under 14 LSB (-67 dB)", worst < 14.0);
+    }
     /* a known state: A = 1, the rest 0, a fixed point (strange.js: Y' = -cos 0 = -1, Z' = 0 sin x = 0,
      * X' = sin(1 x -1) - 0 = -0.841): RANGE 48 = 12 semitones a unit, so x 10.1 semitones below the key, y an
      * octave below, z on the key */

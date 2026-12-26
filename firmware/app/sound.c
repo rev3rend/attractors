@@ -17,7 +17,8 @@
  * Floats only in the per-block control (FM1_FPU); the per-sample loop is integers: a 1024-point sine table. */
 #define KEY0 53u                 /* note key 0 is F3 */
 #define NSTACK 16u
-#define SINE_BITS 10u
+#define SINE_BITS 14u            /* 16 384 entries (32 KB of pool, on-chip SRAM: no cost a read): the phase truncated
+                                  * to 14 bits, its spurs ~84 dB under the sine (10 bits: ~60 dB, audible on a pure tone) */
 #define NAX_MAX 3u               /* sines per slot at most (the 4D maps: milestone 9 makes it 4) */
 #define STEPS_MAX 4u             /* steps per block at most (500/s is < 1 a block; a burst after a stall is dropped) */
 #define AUTO_MS 500u             /* AUTO: an incoming clock followed while it came within this long */
