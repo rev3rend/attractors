@@ -56,6 +56,9 @@ static struct {
     float clk_acc;               /* CLOCK OUT: samples towards the next F8 */
     /* the bank */
     uint32_t head, filled, depth, nax, wsig;
+    uint8_t retire;              /* the oldest slot (0, the ring linear) fading out this block, to be removed next */
+    volatile uint8_t shed_lim;   /* main loop -> ISR: load shedding's depth limit (0: none; ui.c ui_shed) */
+    volatile uint8_t shedding;   /* ISR -> main loop: the limit is below DEPTH now */
     float gain;                  /* LEVEL_FULL x LEVEL / sqrt(sum of the weights' squares x axes) */
     /* MIDI notes out */
     uint32_t div_count;
@@ -300,6 +303,7 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
         snd.filled++;
     }
     snd.head = (snd.head + 1u) % snd.depth;
+    snd.retire = 0;                              /* (it overwrote the oldest: that one is gone already) */
     if (prm[P_SEQ] && ++snd.div_count >= prm[P_NDIV]) {   /* MIDI NOTES: the patch's makenote */
         uint32_t axes = prm[P_OUTAXES] + 1u, vel = prm[P_VEL];
         snd.div_count = 0;
@@ -321,6 +325,63 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
     }
 }
 
+/* ---- the bank's size: one state a block, the oldest first, faded out before it goes (bank_resize) ---- */
+static void slot_swap(uint32_t a, uint32_t b)
+{
+    uint32_t k, t;
+    int32_t ta;
+    for (k = 0; k < NAX_MAX; k++) {
+        t = bk_ph[a * NAX_MAX + k]; bk_ph[a * NAX_MAX + k] = bk_ph[b * NAX_MAX + k]; bk_ph[b * NAX_MAX + k] = t;
+        t = bk_ratio[a * NAX_MAX + k]; bk_ratio[a * NAX_MAX + k] = bk_ratio[b * NAX_MAX + k]; bk_ratio[b * NAX_MAX + k] = t;
+        t = bk_ratio_now[a * NAX_MAX + k];
+        bk_ratio_now[a * NAX_MAX + k] = bk_ratio_now[b * NAX_MAX + k];
+        bk_ratio_now[b * NAX_MAX + k] = t;
+    }
+    ta = bk_amp[a]; bk_amp[a] = bk_amp[b]; bk_amp[b] = ta;
+}
+
+static void slots_reverse(uint32_t lo, uint32_t hi)   /* slots lo..hi-1 in reverse order */
+{
+    while (lo + 1u < hi)
+        slot_swap(lo++, --hi);
+}
+
+/* towards depth t by one state: the ring made linear first (the oldest at 0, the newest at filled - 1); growing adds
+ * an empty slot after the newest; shrinking a full ring fades slot 0 out for a block (bank_incs: its level's target 0)
+ * and removes it the block after, the rest moving down. No click, and the newest always stay */
+static __attribute__((noinline)) void bank_resize(uint32_t t)
+{
+    uint32_t i, k;
+    if (snd.filled == snd.depth && snd.head) {   /* full and wrapped: rotate so the oldest is slot 0 */
+        slots_reverse(0, snd.head);
+        slots_reverse(snd.head, snd.depth);
+        slots_reverse(0, snd.depth);
+        snd.head = 0;
+    }
+    if (t > snd.depth)
+        snd.depth++;
+    else {
+        if (snd.filled == snd.depth) {
+            if (!snd.retire) {                   /* first fade it (this block), remove it next block */
+                snd.retire = 1;
+                return;
+            }
+            for (i = 0; i + 1u < snd.filled; i++) {
+                for (k = 0; k < NAX_MAX; k++) {
+                    bk_ph[i * NAX_MAX + k] = bk_ph[(i + 1u) * NAX_MAX + k];
+                    bk_ratio[i * NAX_MAX + k] = bk_ratio[(i + 1u) * NAX_MAX + k];
+                    bk_ratio_now[i * NAX_MAX + k] = bk_ratio_now[(i + 1u) * NAX_MAX + k];
+                }
+                bk_amp[i] = bk_amp[i + 1u];
+            }
+            snd.filled--;
+            snd.retire = 0;
+        }
+        snd.depth--;
+    }
+    snd.head = snd.filled % snd.depth;
+}
+
 static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *pan)
 {
     uint32_t i, depth, nax = attr_axes(prm[P_ALGO]), steps = 0, sig;
@@ -331,14 +392,19 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
     if (depth * nax > prm[P_MAXV])
         depth = prm[P_MAXV] / nax;
     depth = depth < 1u ? 1u : depth > DEPTH_MAX ? DEPTH_MAX : depth;
-    if (depth != snd.depth || nax != snd.nax) {
-        if (snd.filled > depth)
-            snd.filled = depth;
-        snd.head = snd.filled % depth;           /* (the oldest past the new depth are dropped) */
+    snd.shedding = (uint8_t)(snd.shed_lim && snd.shed_lim < depth);
+    if (snd.shedding)
+        depth = snd.shed_lim;                    /* load shedding (ui.c): fewer states while the ISR is too busy */
+    if (nax != snd.nax || !snd.filled || !snd.depth) {   /* empty, or another shape: at once */
+        if (nax != snd.nax)
+            snd.filled = 0;
         snd.depth = depth;
         snd.nax = nax;
-        snd.wsig = 0xFFFFFFFFu;
-    }
+        snd.head = snd.filled % depth;
+        snd.retire = 0;
+    } else if (depth != snd.depth)
+        bank_resize(depth);
+    depth = snd.depth;
     sig = depth | (uint32_t)prm[P_FADE] << 8 | (uint32_t)prm[P_LEVEL] << 16 | nax << 24;
     if (sig != snd.wsig) {
         snd.wsig = sig;
@@ -429,6 +495,8 @@ static FM1_FPU void bank_incs(uint32_t *inc, int32_t *amp_t)
         if (age < 0)
             age += (int32_t)snd.depth;
         amp_t[s] = (int32_t)(snd.gain * bk_w[age]);
+        if (!s && snd.retire)                    /* (bank_resize: the oldest fading out) */
+            amp_t[0] = 0;
         for (a = 0; a < snd.nax; a++) {
             float v = cinc * (float)bk_ratio_now[s * NAX_MAX + a] * (1.0f / 65536.0f);
             inc[s * NAX_MAX + a] = v > lim ? 0u : (uint32_t)v;   /* (above 16 kHz: silent rather than aliased) */
@@ -470,6 +538,7 @@ static void snd_block(int32_t *out, uint32_t n)
         snd.s[0] = snd.s[1] = snd.s[2] = snd.s[3] = 0.0f;
         snd.filled = 0;
         snd.head = 0;
+        snd.retire = 0;
         hist_from = hist_n;
     }
     if (snd.notes_off_req || (snd.n_on && (!prm[P_SEQ] || !prm[P_RUN] || snd.sent_ch != prm[P_OUTCH]))) {

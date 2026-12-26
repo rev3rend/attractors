@@ -96,7 +96,9 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
 - **How many sines:** to be measured. Estimate: ~8–12 instructions a sine a sample; with USB audio, the screen stream
   and the UI, about **150–250 sines at 44.1 kHz** (the patch's 3 × 500 does not fit). The cap (`MAX VOICES`) is a
   compile-time maximum (start: 192 = 3 × 64) found by measurement on the unit (`audio_cpu_q8`) and in the emulator,
-  with load shedding: above 80 % CPU the effective DEPTH shrinks (oldest slots first), shown as CPU % in the accent.
+  with load shedding: the CPU looked at every 200 ms; above 80 % the effective depth drops by an eighth (4 states
+  stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the SINES count is in the accent. Any
+  change of the depth (DEPTH, MAX VOICES, shedding) goes one state a block, the oldest faded out for a block first.
 - **Pitch:** each axis value is mapped from the attractor's range (auto-tracked running extent; −2..+2 for
   STRANGE.JS as in the patch's `scale -2. 2. 40 100`) to ±RANGE/2 semitones around the centre (the held key, +OCT),
   continuously (as `mtof`), or quantized to SCALE when QUANTIZE is on. Range clamp: 20 Hz..16 kHz.
@@ -185,15 +187,16 @@ synthaccess file (milestones 6–8), more algorithms (milestone 9).
 
 Measured on the build (not yet on a unit): image 73 KB; RAM (.data + .bss) 11 KB of 50 KB; pool 73 KB of 382 KB. The
 bank's inner loop is 10 instructions a sine a sample (`fm1_alnk0_irq`: load, multiply, shift, accumulate, two adds):
-192 sines are ~85 M instructions a second before the control, so MAX VOICES' top (192) is a guess until
-`audio_cpu_q8` on the unit says otherwise (milestone 2). Every float on the FPU (no soft-float calls in the
+Measured on the unit (2026-12-25, first install): CPU 19 % at DEPTH 16 (48 sines), 36 % at 32 (96), 70 % at 64
+(192): ~0.35 % a sine on ~2 % of base, so 192 stays the top, with load shedding for the reverb and USB audio to
+come. Every float on the FPU (no soft-float calls in the
 disassembly). The emulator renders the default sound at ~270x real time (not a measure of the chip).
 Learned: a page's rows each get their own canvas strip (text crossing a strip's edge counts as cut); the age weights
 rotate at every step, so several slots of one pitch beat at the step rate (AGE FADE 0 and DEPTH 1 for a pure tone).
 
 ## Open questions
 
-- The real sine count on the unit (sets MAX VOICES and DEPTH's top) and whether 22 kHz for the bank buys enough more.
+- Whether the reverb and USB audio leave DEPTH 64 room (shedding catches it; the bank at 22 kHz would buy more).
 - Whether the reverb fits next to a full bank, or becomes optional (OFF frees its CPU).
 - Auto-ranging of the pitch map per algorithm (a running extent) versus fixed ranges from the book.
 - The CC numbers (chosen with the synthaccess map, avoiding the siblings' collisions only where it matters).
@@ -208,8 +211,8 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 
 1. **Skeleton** (done, 2026-12-25; it came with most of 3–5, see "Built"): every control wired, all pages drawn,
    STRANGE.JS with the trail, the bank sounding, notes in and out, the records; tests and emulator screenshots.
-2. **The full bank, measured** (next): the first install; `audio_cpu_q8` with DEPTH 16 / 32 / 64, MAX VOICES' top set
-   from it; load shedding above 80 % (the oldest slots first); if needed, the bank at 22 kHz or a cheaper inner loop.
+2. **The full bank, measured** (done, 2026-12-25): installed, measured (70 % at 192 sines), load shedding and the
+   click-free resize; the MASTER pot.
 3. **Search and presets** (built in the skeleton; to try on the unit): SEARCH's time per candidate on the chip.
 4. **Pitch** (built: scales, QUANTIZE, ENV, the LFO drift; to tune by ear).
 5. **Time and MIDI out** (built: SYNC, the clock, notes out, CCs, CLOCK OUT; to try with a DAW).

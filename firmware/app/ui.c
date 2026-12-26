@@ -48,6 +48,7 @@ static struct {
     uint32_t npts;
     int32_t master_avg;          /* the MASTER pot x 16, smoothed (0 with master_n 0: not read yet) */
     uint32_t master_n;           /* frames since ui_init (read every 4th, the first at once) */
+    uint32_t shed_t;             /* load shedding's last look */
 } ui;
 
 static void msg(const char *s)
@@ -220,7 +221,7 @@ static uint32_t sig_status(void)
     uint32_t h = hmix(2166136261u, prm[P_OCT]);
     h = hmix(h, (uint32_t)prm[P_HOLD] | (uint32_t)prm[P_RUN] << 1 | (uint32_t)prm[P_SEQ] << 2 |
                 (uint32_t)snd.following << 3);
-    h = hmix(h, snd.sines);
+    h = hmix(h, snd.sines | (uint32_t)snd.shedding << 8);
     return h;
 }
 
@@ -241,7 +242,7 @@ static void draw_status(void)
     x = chip(x, "NOTES", prm[P_SEQ]);
     chip(x, "CLK", snd.following);
     cat(unum(b, snd.sines), " SINES");
-    cv_text_r(236, 1, &AF_S, b, T_MID, T_BG);
+    cv_text_r(236, 1, &AF_S, b, snd.shedding ? T_ACCENT : T_MID, T_BG);   /* (the accent: load shedding) */
     cv_blit(0, STAT_Y);
 }
 
@@ -632,6 +633,27 @@ static void ui_master(void)
         snd.master_q8 = q;
 }
 
+/* load shedding (docs/SPEC.md "Sound"): the audio ISR's load (audio_cpu_q8, averaged over ~93 ms) looked at every
+ * 200 ms; above 80 % the bank's depth limit drops by an eighth (4 states at least stay), below 65 % it comes back one
+ * state at a time until DEPTH is reached and the limit goes. Measured on the unit (2026-12-25): ~0.35 % a sine, 70 %
+ * at DEPTH 64 alone; the reverb and USB audio to come need the room */
+#define SHED_MS 200u
+#define SHED_HI 80u
+#define SHED_LO 65u
+#define SHED_MIN 4u
+static void ui_shed(void)
+{
+    uint32_t cpu = cpu_pct(), cur = snd.depth, lim = snd.shed_lim;
+    if (fm1_ms - ui.shed_t < SHED_MS)
+        return;
+    ui.shed_t = fm1_ms;
+    if (cpu > SHED_HI && cur > SHED_MIN) {
+        uint32_t d = cur / 8u ? cur / 8u : 1u;
+        snd.shed_lim = (uint8_t)(cur - d < SHED_MIN ? SHED_MIN : cur - d);
+    } else if (lim && cpu < SHED_LO)
+        snd.shed_lim = (uint8_t)(lim + 1u >= DEPTH_MAX ? 0u : lim + 1u);
+}
+
 static void page_to(uint32_t p)
 {
     ui.page = (uint8_t)p;
@@ -678,6 +700,7 @@ static void ui_frame(void)
     int32_t e;
     ui.last_buttons = buttons;
     ui_master();
+    ui_shed();
     midi_up_frame();
     /* SAVE: a tap opens the SAVE screen; held 1 s stores every setting */
     if (pressed & panel_mask(B_SAVE) && ui.page != PG_SAVE) {

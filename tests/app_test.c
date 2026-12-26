@@ -478,6 +478,53 @@ static void sound(void)
     fm1_in.notes = 0;
     render(2048);
     check("released (RELEASE 1 ms): silent, exactly", peak(buf + 2u * 1024u, 1024) == 0);
+    {   /* the bank's size: DEPTH down fades the oldest out one at a time (no click); load shedding above 80 % CPU */
+        uint32_t k, i, n = 2048;
+        int32_t steady = 0, jump = 0, d;
+        prm[P_DEPTH] = 64;
+        prm[P_FADE] = 0;                         /* (all states equally loud: the oldest's leaving is the loudest) */
+        prm[P_RATE] = 100;                       /* 500 steps/s: the ring full in 0.13 s */
+        fm1_in.notes = 1u;
+        render(FS / 2u);
+        check("DEPTH 64: 192 sines", snd.filled == 64u && snd.sines == 192u);
+        prm[P_RATE] = 0;                         /* (0.5 a second: the pitches hold still, only the size changes) */
+        render(FS / 2u);
+        render(n);
+        for (i = 1; i < n; i++)
+            if ((d = abs(buf[2u * i] - buf[2u * i - 2u])) > steady)
+                steady = d;
+        prm[P_DEPTH] = 16;
+        for (k = 0; k < 8u; k++) {
+            render(n);
+            for (i = 1; i < n; i++)
+                if ((d = abs(buf[2u * i] - buf[2u * i - 2u])) > jump)
+                    jump = d;
+        }
+        check("DEPTH 64 -> 16: one state a block, faded (no larger step than steady)", snd.filled == 16u && snd.depth == 16u &&
+                                                                                          jump <= steady + steady / 4);
+        prm[P_DEPTH] = 64;
+        prm[P_RATE] = 100;
+        render(FS / 2u);
+        check("... and back to 64", snd.filled == 64u);
+        audio_cpu_q8 = 240u;                     /* 93 %: shed */
+        for (k = 0; k < 64u; k++) {
+            host_frame();
+            render(706);
+        }
+        check("CPU 93 % for 1 s: states shed, said by SHEDDING", snd.depth < 40u && snd.depth >= 4u && snd.shedding &&
+                                                                    snd.sines == snd.filled * 3u);
+        audio_cpu_q8 = 128u;                     /* 50 %: back, one state each 200 ms */
+        for (k = 0; k < 700u; k++) {
+            host_frame();
+            render(706);
+        }
+        check("CPU 50 %: back to DEPTH, the limit gone", snd.depth == 64u && snd.filled == 64u && !snd.shedding && !snd.shed_lim);
+        audio_cpu_q8 = 0;
+        prm[P_FADE] = 50;
+        prm[P_DEPTH] = 1;
+        fm1_in.notes = 0;
+        render(FS / 2u);
+    }
     fm1_in.notes = 1u;
     render(2048);
     check("the attack: no click (largest step < 1500)", max_step(buf, 2048) < 1500);
