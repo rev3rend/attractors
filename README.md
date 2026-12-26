@@ -2,8 +2,40 @@
 
 A generative oscillator-bank synthesizer for the M-VAVE FM-1 after Sprott's Strange Attractors: each state of a chaotic attractor becomes sine pitches that keep sounding as a fading cloud, drawn live on screen and sent as MIDI notes.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 0.1, in development. What it is and how
-it plays: [docs/SPEC.md](docs/SPEC.md).
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.0
+([release](https://github.com/rev3rend/attractors/releases/latest)). Built, tested on the host and in the browser
+emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
+
+**Try it in your browser:** [the Attractors emulator](https://rev3rend.github.io/attractors/webapp/emu/): press
+*Switch on*, then play the keys (or your computer keyboard: <kbd>Z</kbd>–<kbd>/</kbd> and <kbd>Q</kbd>–<kbd>P</kbd>).
+
+**Install it on your FM-1:** [the web installer](https://rev3rend.github.io/attractors/webapp/installer/) (Chrome or
+Edge, the FM-1 on a USB data cable) puts the latest release on it, and can return it to M-VAVE's official firmware.
+
+## What it does
+
+- **Strange attractors as sound:** each step of a chaotic system becomes one sine per axis (x, y, z); the last DEPTH
+  states keep sounding as a cloud that fades with age, centred on the key you hold. The attractor is drawn live,
+  as a turning 3D view or flat (1D and 2D systems), its points joined by straight lines or splines (LINES).
+- **Nine algorithms** after J. C. Sprott's *Strange Attractors: Creating Patterns in Chaos* (1993): STRANGE (the
+  author's `strange.js`), LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, and SPROTT, the book's
+  letter codes (1D to 4D maps and flows, and its special cases), each with its own colour. REC searches for new
+  chaotic coefficients (or codes) by their Lyapunov exponent; EDIT and EDIT 2 show the coefficients and the
+  equations.
+- **Pitch and time:** RANGE, scales with QUANTIZE, ATTACK / RELEASE / AGE FADE / GLIDE, an LFO that drifts the
+  coefficients; RATE free (default 12 steps a second) or synced to the tempo or MIDI clock; FREEZE.
+- **Sound:** up to 192 sines (DEPTH 64 x 3 axes), each the same waveform of 16 harmonics (WAVE, after Music N's
+  GEN10); SPREAD pans the axes; a stereo / ping-pong delay up to 1 s (synced or free) and a reverb with a tail up
+  to 60 s.
+- **Sounds:** 60 factory presets, 32 user slots; settings kept over power-off.
+- **MIDI:** notes, a CC for every control, Program Change and clock in over USB and TRS; out over USB, the
+  attractor's position on every axis as notes, as 14-bit NRPNs (0 x, 1 y, 2 z), or both, every knob as its CC, and
+  clock.
+- **USB audio:** the FM-1 is also a 4-channel USB audio input: channels 1–2 the sound; with SCREEN OUT, channels
+  3–4 carry the screen ([docs/SCREEN_STREAM.md](docs/SCREEN_STREAM.md)), which
+  [fm1screen](https://github.com/rev3rend/fm1screen)'s `fm1.screen~` shows in Max.
+- **Accessibility:** the FM-1 Screen Reader protocol (every screen spoken in full words) and a MIDItoSpeech file
+  ([docs/synthaccess/](docs/synthaccess/)).
 
 Built on the **FM-1 Firmware Kit**: the platform of [Felucca](https://github.com/hugelton/Felucca) (Leo Kuroshita,
 Hügelton Instruments) as [M-Vave-OP1](https://github.com/janschulten/m-vave-op1) runs it.
