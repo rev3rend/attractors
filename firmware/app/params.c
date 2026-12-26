@@ -29,12 +29,15 @@ enum {
     P_H16 = P_H1 + 15,
     P_LINES,                                     /* GLO: DISPLAY, how the trail's points are joined (ui.c project) */
     P_MSEND,                                     /* GLO: MIDI, what the positions send: notes, NRPN, both */
+    P_DMIX, P_DTIME, P_DFB, P_DTONE,             /* DELAY (FX again): a sound's, as REVERB (a preset keeps them too:
+                                                  * presets.c, its slot's bytes NSND ..) */
+    P_DMODE, P_DSYNC,                            /* DELAY 2 */
     NPRM
 };
 #define NHARM 16u
 enum { F_INT, F_ENUM, F_RATE, F_SEMI, F_PCT, F_MS, F_GLIDE, F_LRATE, F_TARGET, F_BPM, F_MCH, F_CH, F_VEL, F_OCTN,
-       F_NOTE, F_VIEW };   /* how a value is shown */
-enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_DISP,
+       F_NOTE, F_VIEW, F_RVT, F_DTIME };   /* how a value is shown */
+enum { PG_HOME, PG_EDIT, PG_EDIT2, PG_SCL, PG_ENV, PG_LFO, PG_FX, PG_DLY, PG_DLY2, PG_CLOCK, PG_MIDI, PG_NOTE, PG_OUT, PG_DISP,
        PG_WAVE, NPAGES };
 
 static volatile uint8_t prm[NPRM];
@@ -55,6 +58,10 @@ static const char *const ROOT_N[13] = {"KEY", "C", "C#", "D", "D#", "E", "F", "F
 static const char *const TARGET_N[6] = {"A", "B", "C", "D", "E", "ALL"};
 static const char *const LSHAPE_N[3] = {"SINE", "TRIANGLE", "RANDOM"};
 static const char *const RMODE_N[2] = {"FREE", "SYNC"};
+static const char *const DMODE_N[2] = {"STEREO", "PING-PONG"};
+/* DELAY 2's SYNC: FREE (TIME), or a division of the tempo (RSYNC_N's from 1/2: RSYNC_TICKS[v + 2]) */
+static const char *const DSYNC_N[13] = {"FREE", "1/2", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16",
+                                        "1/16T", "1/32", "1/32T"};
 /* RATE in SYNC: a step every so many MIDI clock ticks (24 a quarter), longest first */
 static const char *const RSYNC_N[15] = {"4 BARS", "2 BARS", "1 BAR", "1/2", "1/4.", "1/4", "1/4T", "1/8.", "1/8",
                                         "1/8T", "1/16.", "1/16", "1/16T", "1/32", "1/32T"};
@@ -102,7 +109,7 @@ static const prm_t PRM[NPRM] = {
     [P_LTARGET] = {"TARGET", 0, 5, 0, F_TARGET, TARGET_N},   /* (shown by the algorithm's names: SIGMA, R) */
     [P_LSHAPE] = {"SHAPE", 0, 2, 0, F_ENUM, LSHAPE_N},
     [P_RVMIX] = {"REVERB", 0, 100, 0, F_PCT, 0},
-    [P_RVSIZE] = {"SIZE", 0, 100, 50, F_PCT, 0},
+    [P_RVSIZE] = {"SIZE", 0, 100, 50, F_RVT, 0},      /* the tail: 0.4 s x 150^(v/100), 0.4 .. 60 s (fx.c) */
     [P_SPREAD] = {"SPREAD", 0, 100, 70, F_PCT, 0},
     [P_RVDAMP] = {"DAMP", 0, 100, 50, F_PCT, 0},
     [P_RMODE] = {"RATE MODE", 0, 1, 0, F_ENUM, RMODE_N},
@@ -147,6 +154,12 @@ static const prm_t PRM[NPRM] = {
     [P_H1 + 15] = {"H16", 0, 100, 0, F_PCT, 0},
     [P_LINES] = {"LINES", 0, 3, 1, F_ENUM, LINES_N},  /* (SPLINE) */
     [P_MSEND] = {"SEND", 0, 2, SEND_NOTES, F_ENUM, SEND_N},
+    [P_DMIX] = {"MIX", 0, 100, 0, F_PCT, 0},
+    [P_DTIME] = {"TIME", 0, 100, 70, F_DTIME, 0},        /* 10 ms x 100^(v/100): 10 ms .. 1 s; 70: 251 ms */
+    [P_DFB] = {"FEEDBACK", 0, 95, 40, F_PCT, 0},
+    [P_DTONE] = {"TONE", 0, 100, 60, F_PCT, 0},
+    [P_DMODE] = {"DLY MODE", 0, 1, 0, F_ENUM, DMODE_N},
+    [P_DSYNC] = {"DLY SYNC", 0, 12, 0, F_ENUM, DSYNC_N},
 };
 
 /* MIDI CC for each parameter (0: none), in and out (always), 0..127 onto the parameter's range. Common meanings
@@ -170,6 +183,8 @@ static const uint8_t PRM_CC[NPRM] = {
     [P_H1 + 8] = 87, [P_H1 + 9] = 88, [P_H1 + 10] = 89, [P_H1 + 11] = 90,
     [P_H1 + 12] = 92, [P_H1 + 13] = 93, [P_H1 + 14] = 94, [P_H1 + 15] = 95,
     [P_LINES] = 9,                               /* (undefined) */
+    [P_DMIX] = 12, [P_DTIME] = 13, [P_DFB] = 3, [P_DTONE] = 107,   /* (effect controls 1, 2; undefined) */
+    [P_DMODE] = 70, [P_DSYNC] = 71,              /* (sound controllers 1, 2: free here) */
 };
 #define CC_HOLD 64
 #define CC_FREEZE 80
@@ -192,7 +207,7 @@ static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rou
 }
 
 static const char *const PAGE_NAME[NPAGES] = {"HOME", "EDIT", "EDIT 2", "SCALE", "ENVELOPE", "LFO DRIFT", "FX",
-                                              "CLOCK", "MIDI", "NOTES OUT", "OUTPUT", "DISPLAY", "WAVE"};
+                                              "DELAY", "DELAY 2", "CLOCK", "MIDI", "NOTES OUT", "OUTPUT", "DISPLAY", "WAVE"};
 static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RATE, P_RANGE, P_DEPTH, P_LEVEL},
     {K_COEF + 0, K_COEF + 1, K_COEF + 2, K_COEF + 3},
@@ -201,6 +216,8 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_ATK, P_REL, P_FADE, P_GLIDE},
     {P_LRATE, P_LDEPTH, P_LTARGET, P_LSHAPE},
     {P_RVMIX, P_RVSIZE, P_SPREAD, P_RVDAMP},
+    {P_DMIX, P_DTIME, P_DFB, P_DTONE},
+    {P_DMODE, P_DSYNC, NONE, NONE},
     {P_CLKSRC, P_TEMPO, P_RMODE, P_NDIV},
     {P_MCHAN, P_OUTCH, P_MSEND, NONE},
     {P_VEL, P_NLEN, P_TRSIN, P_CLKOUT},
@@ -218,6 +235,8 @@ static uint32_t page_knob(uint32_t p, uint32_t k)
         return NONE;                             /* (EDIT: the algorithm's own coefficients, LOGISTIC's one) */
     if (p == PG_WAVE)
         return P_H1 + 4u * (wave_win & 3u) + (k & 3u);
+    if (id == P_DTIME && prm[P_DSYNC])           /* (DELAY's TIME in SYNC: the division, FREE below the first) */
+        return P_DSYNC;
     return id == P_RATE && prm[P_RMODE] ? P_RSYNC : id;
 }
 
@@ -269,6 +288,10 @@ static uint32_t rate_mhz(uint32_t v) { return exp2_q(v * 9966u / 1000u, 500u); }
 static uint32_t env_ms(uint32_t v, int rel) { return exp2_q(v * (rel ? 13288u : 12288u) / 1000u, 1000u) / 1000u; }
 static uint32_t lrate_mhz(uint32_t v) { return exp2_q(v * 8966u / 1000u, 10u); }
 static uint32_t glide_ms(uint32_t v) { return v * v / 5u; }
+/* the reverb's tail and the delay's time: their octaves above the base in hundredths, shown and used alike (fx.c):
+ * SIZE 0.4 s x 2^(7.23 v / 100) (0.4 .. 60 s), TIME 10 ms x 2^(6.65 v / 100) (10 ms .. 1 s, the top clamped) */
+#define RVT_X100(v) (((uint32_t)(v) * 7229u + 500u) / 1000u)
+#define DTIME_X100(v) (((uint32_t)(v) * 6650u + 500u) / 1000u)
 
 /* ---- small text helpers ---- */
 static char *cat(char *b, const char *s)
@@ -375,6 +398,12 @@ static void prm_text(char *b, uint32_t id)       /* the value as the screen show
         break;
     case F_VIEW:                                 /* (a flat algorithm: 1D, 2D, whatever VIEW holds) */
         cat(b, view_name());
+        break;
+    case F_RVT:                                  /* the reverb's tail, to -60 dB: 0.4 s x 150^(v/100) */
+        ms_text(b, exp2_q(RVT_X100(v), 400u));
+        break;
+    case F_DTIME:                                /* the delay: 10 ms x 100^(v/100) */
+        ms_text(b, exp2_q(DTIME_X100(v), 1000u) / 100u);   /* (in 1/100 ms: the base's rounding small) */
         break;
     case F_OCTN:
         snum(b, (int32_t)v - 3);

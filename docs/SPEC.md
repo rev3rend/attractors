@@ -36,7 +36,7 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | SCL | The scale page: QUANTIZE (OFF / ON), SCALE (CHROMATIC, MAJOR, MINOR, DORIAN, PENTA MAJ, PENTA MIN, WHOLE TONE, HARM MINOR, OCTAVES, FIFTHS), ROOT (C..B; default: follows the key), MIDI SNAP (MIDI notes always on semitones: fixed on). |
 | ENV | ATTACK (1 ms..5 s), RELEASE (1 ms..10 s), AGE FADE (how much older states drop in level: 0 % flat .. 100 % steep), GLIDE (0..2 s, per oscillator, and for the centre). |
 | LFO | Coefficient drift: RATE (0.01..5 Hz), DEPTH (0..100 %: up to ± an eighth of the coefficient's range, STRANGE's ±0.5), TARGET (a coefficient by the algorithm's name, ALL; NONE for one it lacks), SHAPE (SINE, TRIANGLE, RANDOM). The attractor morphs slowly. |
-| FX | REVERB (0..100 % mix), SIZE (0..100 %), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). |
+| FX | REVERB (0..100 % mix), SIZE (the tail, 400 ms..60 s), SPREAD (0..100 %: axis panning, x left, y centre, z right, w spread), DAMP (0..100 %). FX again: **DELAY**: MIX (0..100 %), TIME (10 ms..1 s; in SYNC the division), FEEDBACK (0..95 %), TONE (0..100 %: dark..open); again: **DELAY 2**: DLY MODE (STEREO / PING-PONG), DLY SYNC (FREE, or 1/2..1/32T of TEMPO or the MIDI clock followed); again: FX. |
 | GLO | Global pages (GLO again moves on): **CLOCK**: SOURCE (INTERNAL / EXTERNAL / AUTO), TEMPO (40..240 BPM), RATE MODE (FREE / SYNC), NOTE DIV (a note every 1..64 steps); **MIDI**: CHANNEL (OMNI, 1..16 in), OUT CH (1..16), SEND (NOTES / NRPN / BOTH: what the positions send; see MIDI) (OUT AXES and CC OUT retired 2026-12-26: every axis and every CC always); **NOTES OUT**: VELOCITY (1..127 or FROM Y), LENGTH (10..100 % of the note's interval), TRS IN (on/off), CLOCK OUT (on/off); **OUTPUT**: OUTPUT (INTERNAL / USB / BOTH), SCREEN OUT (off / on, USB only), MAX VOICES (the oscillator cap; see Sound); **DISPLAY**: VIEW (3D / XY / XZ / YZ; 1D or 2D on a flat algorithm), 3D SPIN (the 3D view's rotation; moved here from OUTPUT 2026-12-26), LINES (LINEAR / SPLINE / CUBIC / QUARTIC: how the trail's states are joined; SPLINE by default). |
 | SAVE | Tap: the preset SAVE screen (PRESETS picks the slot, SAVE again stores, any other button cancels); held 1 s: store the settings (SAVED / SAVE FAILED). |
 | ALGORITHM | Picks the algorithm: STRANGE, LOGISTIC, HENON, LORENZ, DE JONG, CLIFFORD, ROSSLER, THOMAS, SPROTT (his codes). Its own coefficients at their classic values, the sound's other settings kept, no preset; the trail restarts; CC 81. |
@@ -119,11 +119,23 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   soft-clipped. **Envelope:** one gate for the whole bank (ATTACK / RELEASE, asymptotic); no key and no HOLD: silent
   (the attractor still runs and draws).
 - **Stereo:** SPREAD pans the axes (x left, y centre, z right; w and 1D/2D spread across), equal power (an axis is
-  as loud at the side as in the middle; the middle a half each). Then the reverb (FX, `fx.c`), after the envelope and
-  before MASTER: the author's four-line FDN (Solinaesque, Blue Vocoder) behind two allpasses, lines of 45..75 ms
-  (42 KB of pool); SIZE 0..100 % is ~0.5 s .. ~10 s to -60 dB, DAMP darkens the tail, REVERB adds 0..0.35 of the wet
-  to the dry, smoothed (~30 ms, no click). Off by default (REVERB 0 %); after it is turned off it runs on until its
-  lines are silent (at most 24 s), then costs nothing. `app_audio_stop` cuts the tail.
+  as loud at the side as in the middle; the middle a half each). Then the effects (`fx.c`), after the envelope and
+  before MASTER (built 2026-12-26, milestone 13), the delay first:
+  - **Delay** (FX again), after Solinaesque's: a stereo echo of up to 1 s, int16 lines at a quarter of the level
+    (2 × 44 112 samples, 176 KB of pool), the DC kept out of them; TIME 10 ms × 100^(v/100) (gliding ~110 ms, no
+    click), or with DLY SYNC a division of a quarter (TEMPO, or the MIDI clock's measured tick while it is followed;
+    a division longer than the line halves until it fits); FEEDBACK 0..95 %, a one-pole low-pass in the loop (TONE),
+    MIX added to the dry (smoothed ~30 ms). PING-PONG: both sides in on the left, each repeat crossing. MIX 0: off,
+    costing nothing; turned on, it reads only what it has written since (no old sound, no clear). Tails end in exact
+    silence (int16 truncation). Off by default. A preset keeps the six settings (each as its value + 1 in the slot's
+    bytes after the sound settings: a slot from before reads the delay off).
+  - **Reverb** (FX): the author's four-line FDN (Solinaesque, Blue Vocoder) behind two allpasses, lines of 45..75 ms
+    (int16 since 2026-12-26: 21 KB of pool); SIZE is the tail to -60 dB, 0.4 s × 2^(7.23 v/100): 400 ms .. 60 s,
+    shown in seconds (until 2026-12-26 0.5 .. 10 s); past 5 s the input is scaled by sqrt((1 − g²)/(1 − g5²)), so a
+    held drone does not pile up (+4 dB in a 60 s tail against a 3 s one, +15 unscaled). DAMP darkens the tail, REVERB
+    adds 0..0.35 of the wet to the dry, smoothed (~30 ms, no click). Off by default (REVERB 0 %); after it is turned
+    off it runs on until its lines are silent (2 × the tail + 2 s, up to ~2 min), then costs nothing.
+  `app_audio_stop` cuts both.
 - **The algorithm (v1): STRANGE**, from `strange.js`: X' = sin(A·y) − z·cos(B·x), Y' = z·sin(C·x) − cos(D·y),
   Z' = E·sin(x); coefficients A..E in −2..+2; starts at (0, 0, 0). Iterated in fixed point or with the FPU
   (`FM1_FPU`), at control rate, never in the per-sample loop.
@@ -273,6 +285,8 @@ service in `main.c`; FELUCCA_UAC 1, FELUCCA_UAC_CH 4, FELUCCA_SCROUT_BITS 1):
 | 76, 77 | LFO RATE, DEPTH | 20 | AGE FADE |
 | 21, 22 | LFO TARGET, SHAPE | 23, 24, 25 | SIZE, SPREAD, DAMP |
 | 91 | REVERB | 26, 27, 28 | RATE MODE, RATE (sync), NOTE DIV |
+| 12, 13 | DELAY MIX, TIME | 3, 107 | DELAY FEEDBACK, TONE |
+| 70, 71 | DLY MODE, DLY SYNC | | |
 | 81 | ALGORITHM | 29, 30, 31 | VELOCITY, LENGTH, 3D SPIN |
 | 9 | LINES (undefined CC) | 6, 38, 98, 99 | out only: the positions' NRPNs (SEND) |
 | 106 | TEMPO | 85, 86 | VIEW, OCTAVE |
@@ -370,3 +384,6 @@ Audio input (the FM-1 has none; the USB audio input is not used), polyphony (sev
 12. **MIDI out and defaults** (built 2026-12-26): every axis and every CC always (OUT AXES and CC OUT retired); SEND:
     the positions as NOTES, 14-bit NRPNs or BOTH; RATE 12 steps/s by default (F01 too: the power-on sound); LINES
     SPLINE by default.
+13. **Delay and a longer reverb** (built 2026-12-26): Solinaesque's stereo / ping-pong delay up to 1 s with SYNC, on
+    DELAY and DELAY 2 (FX again), kept by presets; the reverb's lines int16 (room for the delay: the pool 383 of
+    391 KB) and SIZE up to a 60 s tail. To measure on the unit: the delay's and the reverb's CPU at DEPTH 64.

@@ -605,13 +605,14 @@ static void sound(void)
     {   /* the reverb (fx.c): a tail after the release, decaying, wide from a mono dry; SIZE; REVERB 0 without a click;
          * the tail ends in exact silence and stops costing; app_audio_stop cuts it */
         uint32_t i, k, q = FS / 4u;
+        char path_b[24];
         double t1, t2, t_small, cor = 0, el = 0, er = 0;
         int32_t steady = 0, jump = 0, d;
         prm[P_DEPTH] = 4;
         prm[P_RATE] = 80;
         prm[P_SPREAD] = 0;                       /* (the dry the same in both: any difference is the reverb) */
         prm[P_RVMIX] = 60;
-        prm[P_RVSIZE] = 80;
+        prm[P_RVSIZE] = 40;                      /* (a 3.0 s tail: about the old SIZE 80) */
         prm[P_RVDAMP] = 30;
         fm1_in.notes = 1u;
         render(FS);
@@ -644,10 +645,10 @@ static void sound(void)
         render(FS / 5u);
         check("REVERB to 0: the wet gone in 0.2 s, exactly, without a click", peak(buf + FS / 10u * 2u, FS / 10u) == 0 &&
                                                                               jump <= steady + steady / 2 + 2);
-        for (k = 0; k < 26u; k++)
+        for (k = 0; k < 9u; k++)                 /* (2 x 3.0 s + 2 s) */
             render(FS);
         for (i = 0, d = 0; i < RV_TOTAL; i++)
-            d |= rv_buf[i] != 0.0f;
+            d |= rv_buf[i] != 0;
         check("... runs on until its lines are silent, exactly, then stops", rv.tail == 0 && !d);
         prm[P_RVSIZE] = 10;                      /* SIZE: a small room's tail against a large one's, 0.5 s on */
         prm[P_RVMIX] = 60;
@@ -671,6 +672,52 @@ static void sound(void)
         app_audio_stop();
         render(CTL);
         check("app_audio_stop: the tail cut at once", d > 100 && peak(buf, CTL) == 0);
+        {   /* the long tail: SIZE 100 (60 s) still rings 10 s after the release, SIZE 60 (8 s) far less; a drone held
+             * in it no louder than in a 5 s tail (the input scaled) */
+            double t_long, t_mid, h_long, h_mid;
+            prm[P_RVMIX] = 60;
+            prm[P_RVSIZE] = 40;                  /* (3.0 s: below the 5 s where the input is scaled) */
+            fm1_in.notes = 1u;
+            for (k = 0; k < 6u; k++)
+                render(FS);
+            fm1_in.notes = 0;
+            render(FS / 4u);                     /* (the release, then the tail's start: the wet a drone built) */
+            render(FS / 4u);
+            h_mid = rms(buf, FS / 4u);
+            for (k = 0; k < 10u; k++)
+                render(FS);
+            t_mid = rms(buf, FS);
+            app_audio_stop();
+            render(CTL);
+            prm[P_RVSIZE] = 100;
+            fm1_in.notes = 1u;
+            for (k = 0; k < 6u; k++)
+                render(FS);
+            fm1_in.notes = 0;
+            render(FS / 4u);
+            render(FS / 4u);
+            h_long = rms(buf, FS / 4u);
+            for (k = 0; k < 10u; k++)
+                render(FS);
+            t_long = rms(buf, FS);
+            printf("   (10 s after: SIZE 40 %.1f, SIZE 100 %.1f; held: %.0f vs %.0f)\n", t_mid, t_long, h_mid, h_long);
+            check("SIZE 100: a 60 s tail, still ringing 10 s on (and 10 dB above SIZE 40's)",
+                  t_long > 30.0 && t_long > 3.16 * t_mid);
+            check("... the wet a 6 s drone built in it not piled up (within 6 dB of a 3 s tail; unscaled: +15 dB)",
+                  h_long < 2.0 * h_mid);
+            prm[P_RVMIX] = 0;                    /* REVERB 0 after a 60 s tail: its lines run on until they are 0 */
+            for (k = 0; k < 125u; k++)
+                render(FS);
+            for (i = 0, d = 0; i < RV_TOTAL; i++)
+                d |= rv_buf[i] != 0;
+            check("  REVERB 0 after it: the lines run on to exact silence (2 x 60 s + 2 s), then stop", rv.tail == 0 && !d);
+            check("SIZE's text: the tail in seconds (400 MS, 4.88 S, 60.0 S)",
+                  (prm[P_RVSIZE] = 0, prm_text(path_b, P_RVSIZE), !strcmp(path_b, "400 MS")) &&
+                      (prm[P_RVSIZE] = 50, prm_text(path_b, P_RVSIZE), !strcmp(path_b, "4.88 S")) &&
+                      (prm[P_RVSIZE] = 100, prm_text(path_b, P_RVSIZE), !strcmp(path_b, "60.0 S")));
+            app_audio_stop();
+            render(CTL);
+        }
         prm[P_RVMIX] = 0;
         prm[P_RVSIZE] = 50;
         prm[P_RVDAMP] = 50;
@@ -2522,6 +2569,190 @@ static void display(void)
     quiet();
 }
 
+/* DELAY (fx.c dly_block): an impulse through it; its time, repeats, ping-pong, sync; off and on; presets; the pages */
+static uint32_t dly_run(int32_t *outl, int32_t *outr, uint32_t len, int32_t imp_l, int32_t imp_r, float spq)
+{   /* an impulse at sample 0, len samples out (outl / outr), in blocks of CTL; the first nonzero after 0 */
+    static int32_t lr[2u * CTL];
+    uint32_t i, b, first = 0;
+    for (b = 0; b < len / CTL; b++) {
+        memset(lr, 0, sizeof lr);
+        if (!b) {
+            lr[0] = imp_l;
+            lr[1] = imp_r;
+        }
+        dly_block(lr, CTL, spq);
+        for (i = 0; i < CTL; i++) {
+            outl[b * CTL + i] = lr[2u * i];
+            outr[b * CTL + i] = lr[2u * i + 1u];
+            if (!first && b * CTL + i > 0u && (lr[2u * i] || lr[2u * i + 1u]))
+                first = b * CTL + i;
+        }
+    }
+    return first;
+}
+
+static uint32_t dly_peak_at(const int32_t *o, uint32_t at, int32_t *v)   /* the largest |sample| within +-8 of at */
+{
+    uint32_t i, best = at;
+    int32_t m = 0;
+    for (i = at > 8u ? at - 8u : 0u; i <= at + 8u; i++)
+        if (abs(o[i]) > m)
+            m = abs(o[i]), best = i;
+    *v = m;
+    return best;
+}
+
+static void delay(void)
+{
+    static int32_t ol[3u * FS], orr[3u * FS];
+    uint32_t t, first, i, p1, p2, p3;
+    int32_t v1, v2, v3, w1, w2;
+    psound_t ps;
+    quiet();
+    app_audio_stop();
+    render(CTL);
+    prm[P_DMIX] = 100;
+    prm[P_DFB] = 0;
+    prm[P_DTONE] = 100;
+    prm[P_DMODE] = 0;
+    prm[P_DSYNC] = 0;
+    prm[P_DTIME] = 70;
+    t = (uint32_t)dly_target(0.0f);
+    rv.dmix = 0.01f * 100.0f * DLY_OUT;          /* (the mix at once: no fade-in under the first echo) */
+    first = dly_run(ol, orr, FS, 20000, 0, 0.0f);
+    printf("   (TIME 70: %u samples, %.1f ms; first echo at %u)\n", t, 1000.0 * t / FS, first);
+    for (i = 1, v1 = 0; i < FS; i++)             /* (beside it only the DC kept out of the line: a faint 10 Hz) */
+        if (i < first || i > first + 2u)
+            v1 = abs(ol[i]) > v1 ? abs(ol[i]) : v1;
+    check("DELAY: one echo of an impulse at TIME (252 ms at 70), left only, FEEDBACK 0: no more",
+          abs((int)first - (int)t) <= 2 && t > 11000u && t < 11300u && v1 < 40 && orr[first] == 0);
+    dly_peak_at(ol, t, &v1);
+    printf("   (echo peak %d)\n", v1);
+    check("  at about the level that went in (MIX 100 %, TONE open: within 3 dB)", v1 > 14000 && v1 < 28000);
+
+    app_audio_stop();                            /* FEEDBACK 50: a second echo at 2 x TIME, about half */
+    prm[P_DFB] = 50;
+    rv.dmix = DLY_OUT;
+    dly_run(ol, orr, 3u * FS / 2u / CTL * CTL, 20000, 0, 0.0f);
+    dly_peak_at(ol, t, &v1);
+    p2 = dly_peak_at(ol, 2u * t, &v2);
+    check("FEEDBACK 50: the second echo at 2 x TIME, half the first (+-20 %)",
+          abs((int)p2 - (int)(2u * t)) <= 3 && v2 > v1 * 4 / 10 && v2 < v1 * 6 / 10);
+
+    app_audio_stop();                            /* PING-PONG: L, R, L */
+    prm[P_DMODE] = 1;
+    rv.dmix = DLY_OUT;
+    dly_run(ol, orr, 3u * FS / CTL * CTL, 20000, 0, 0.0f);
+    p1 = dly_peak_at(ol, t, &v1);
+    dly_peak_at(orr, t, &w1);
+    p2 = dly_peak_at(orr, 2u * t, &v2);
+    dly_peak_at(ol, 2u * t, &w2);
+    p3 = dly_peak_at(ol, 3u * t, &v3);
+    check("PING-PONG: the repeats cross, left, right, left", v1 > 2000 && !w1 && v2 > v1 / 3 && !w2 && v3 > v2 / 3 &&
+                                                              abs((int)p1 - (int)t) <= 2 && abs((int)p3 - (int)(3u * t)) <= 4);
+    (void)p2;
+    prm[P_DMODE] = 0;
+
+    /* SYNC: the time from the tempo (a quarter's samples): 1/8 at 120 BPM = 11025; 1/2 at 40 BPM, 3 s, halved to fit */
+    prm[P_DSYNC] = 6;
+    check("SYNC 1/8 at 120 BPM: 250 ms", (uint32_t)dly_target((float)FS * 0.5f) == FS / 4u);
+    prm[P_DSYNC] = 1;
+    check("SYNC 1/2 at 40 BPM: 3 s halved until it fits, 750 ms", (uint32_t)dly_target((float)FS * 1.5f) == FS * 3u / 4u);
+    prm[P_DSYNC] = 0;
+    prm[P_DTIME] = 100;
+    check("TIME 100: 1 s (the line's length)", dly_target(0.0f) > (float)FS * 0.99f && dly_target(0.0f) <= (float)DLY_MAX);
+    prm[P_DTIME] = 0;
+    check("TIME 0: 10 ms", (uint32_t)dly_target(0.0f) >= 440u && (uint32_t)dly_target(0.0f) <= 442u);
+
+    /* tails end in exact silence; off costs nothing; on again: nothing old comes back */
+    app_audio_stop();
+    rv.dmix = DLY_OUT;
+    dly_run(ol, orr, FS, 20000, 0, 0.0f);
+    for (i = FS / 2u, v1 = 0; i < FS; i++)
+        v1 |= ol[i] | orr[i];
+    check("FEEDBACK 50, 10 ms: the tail ends in exact silence within 0.5 s", !v1 && rv.lp2[0] == 0.0f &&
+                                                                              rv.dc[0] == 0.0f && rv.lp2[1] == 0.0f);
+    for (i = 0; i < DLY_LEN; i++)                /* (old sound in the lines, as from long ago) */
+        dly_buf[0][i] = dly_buf[1][i] = 12345;
+    prm[P_DMIX] = 0;
+    rv.dmix = 0.0f;
+    first = dly_run(ol, orr, FS / 4u / CTL * CTL, 0, 0, 0.0f);
+    check("MIX 0: off, the sound untouched", !first && rv.fresh == 0u);
+    prm[P_DMIX] = 100;
+    prm[P_DTIME] = 70;
+    first = dly_run(ol, orr, FS / 2u / CTL * CTL, 0, 0, 0.0f);
+    check("on again: nothing old comes back (only what it wrote since)", !first);
+    first = dly_run(ol, orr, FS / CTL * CTL, 10000, 0, 0.0f);
+    check("  and its own echo as before", abs((int)first - (int)t) <= 2);
+    memset(dly_buf, 0, sizeof dly_buf);
+    app_audio_stop();
+    render(CTL);
+
+    /* through the instrument: a key, an echo after the release */
+    quiet();
+    preset_apply(0);
+    prm[P_DEPTH] = 1;
+    prm[P_REL] = 0;
+    prm[P_DMIX] = 80;
+    prm[P_DTIME] = 70;
+    prm[P_DFB] = 30;
+    fm1_in.notes = 1u;
+    render(FS / 2u / CTL * CTL);
+    fm1_in.notes = 0;
+    render(FS / 8u / CTL * CTL);                 /* (the dry gone, the echo of its end still to come) */
+    render(FS / 4u / CTL * CTL);
+    check("a key released: its echo after it", rms(buf, FS / 4u / CTL * CTL) > 100.0);
+    app_audio_stop();
+    render(CTL);
+    check("app_audio_stop: the echoes cut at once", peak(buf, CTL) == 0);
+
+    /* presets: a sound keeps its delay; a factory one has it off; a slot from before reads it off */
+    preset_capture(&ps);
+    users.p[5] = ps.p;
+    users.used[5] = 1;
+    preset_apply(0);
+    check("a factory preset: the delay off (MIX 0)", prm[P_DMIX] == 0u && prm[P_DTIME] == PRM[P_DTIME].def);
+    preset_apply(PRE_USER + 5u);
+    check("a user slot: its delay back (MIX 80, TIME 70, FEEDBACK 30)",
+          prm[P_DMIX] == 80u && prm[P_DTIME] == 70u && prm[P_DFB] == 30u && !preset_differs(PRE_USER + 5u));
+    prm[P_DFB] = 31;
+    check("  a delay change: EDITED", preset_differs(PRE_USER + 5u));
+    for (i = 0; i < NDLY; i++)
+        users.p[5].prm[PRE_DLY + i] = 0;         /* (a slot from before the delay) */
+    preset_check(&users.p[5], users.harm[5]);
+    preset_apply(PRE_USER + 5u);
+    check("a slot from before the delay: off, the defaults", prm[P_DMIX] == 0u && prm[P_DFB] == PRM[P_DFB].def);
+    users.used[5] = 0;
+
+    /* the pages: FX, again DELAY, again DELAY 2, again FX; TIME in SYNC is the division */
+    page_to(PG_HOME);
+    press(B_FX);
+    check("FX: FX", ui.page == PG_FX);
+    press(B_FX);
+    check("FX again: DELAY (MIX, TIME, FEEDBACK, TONE), FX's LED on", ui.page == PG_DLY && host_led[panel.btn[B_FX]] &&
+                                                                       page_knob(PG_DLY, 1) == P_DTIME);
+    host_png("build/shots/page_delay.png");
+    press(B_FX);
+    check("again: DELAY 2 (MODE, SYNC)", ui.page == PG_DLY2 && page_knob(PG_DLY2, 1) == P_DSYNC);
+    host_png("build/shots/page_delay2.png");
+    press(B_FX);
+    check("again: FX", ui.page == PG_FX);
+    prm[P_DSYNC] = 6;
+    {
+        char b[16];
+        prm_text(b, page_knob(PG_DLY, 1));
+        check("SYNC on: DELAY's TIME knob sets the division (1/8)", page_knob(PG_DLY, 1) == P_DSYNC && !strcmp(b, "1/8"));
+        prm[P_DSYNC] = 0;
+        prm[P_DTIME] = 70;
+        prm_text(b, page_knob(PG_DLY, 1));
+        check("SYNC FREE: TIME in milliseconds (252 MS)", !strcmp(b, "252 MS"));
+    }
+    for (i = 0; i < NDLY; i++)
+        prm[P_DMIX + i] = PRM[P_DMIX + i].def;
+    page_to(PG_HOME);
+    quiet();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -2535,6 +2766,7 @@ int main(void)
     algos();
     sprott();
     display();
+    delay();
     usb_audio();
     reader();
     puts(failed ? "APP TEST FAILED" : "app test passed");

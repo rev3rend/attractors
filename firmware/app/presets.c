@@ -16,6 +16,11 @@
 #define PRE_NONE 255u
 #define PRE_USER 64u
 #define PRE_NPRM 32u             /* the sound settings a slot keeps: room for NSND to grow (append only) */
+/* the delay's settings (prm[P_DMIX ..], appended after the instrument's: ids are stored) ride in a slot's bytes after
+ * NSND, each as its value + 1: 0, a slot from before them, reads as the default (the delay off) */
+#define PRE_DLY NSND
+#define NDLY 6u
+typedef char pre_dly_fits[PRE_DLY + NDLY <= PRE_NPRM && P_DSYNC == P_DMIX + NDLY - 1u ? 1 : -1];
 
 typedef struct {
     int16_t coef[NCOEF];
@@ -158,6 +163,8 @@ static void preset_from_fact(preset_t *p, uint32_t f)   /* a factory preset in t
         p->prm[P_LRATE] = F->lrate;
         p->prm[P_LTARGET] = F->ltarget;
     }
+    for (i = 0; i < NDLY; i++)
+        p->prm[PRE_DLY + i] = (uint8_t)(PRM[P_DMIX + i].def + 1u);
     p->prm[P_RATE] = F->rate;
     p->prm[P_RANGE] = F->range;
     p->prm[P_DEPTH] = F->depth;
@@ -176,6 +183,11 @@ static void preset_check(preset_t *p, uint8_t *h)   /* a stored slot within rang
     for (i = 0; i < NSND; i++)
         if (p->prm[i] < PRM[i].min || p->prm[i] > PRM[i].max)
             p->prm[i] = PRM[i].def;
+    for (i = 0; i < NDLY; i++) {                 /* (0: from before the delay; out of range: damage) */
+        uint32_t v = p->prm[PRE_DLY + i];
+        if (!v || v - 1u < PRM[P_DMIX + i].min || v - 1u > PRM[P_DMIX + i].max)
+            p->prm[PRE_DLY + i] = (uint8_t)(PRM[P_DMIX + i].def + 1u);
+    }
     coef_check(p->prm[P_ALGO], p->coef);         /* (after prm[]: the algorithm's own ranges) */
 }
 
@@ -231,6 +243,8 @@ static void preset_capture(psound_t *p)          /* the sound now */
     uint32_t i;
     for (i = 0; i < PRE_NPRM; i++)
         p->p.prm[i] = i < NSND ? prm[i] : 0u;
+    for (i = 0; i < NDLY; i++)
+        p->p.prm[PRE_DLY + i] = (uint8_t)(prm[P_DMIX + i] + 1u);
     for (i = 0; i < NCOEF; i++)
         p->p.coef[i] = coef_m[i];
     for (i = 0; i < NHARM; i++)
@@ -246,7 +260,7 @@ static int preset_differs(uint32_t code)          /* the sound changed since the
     if (!preset_get(code, &a))
         return 1;
     preset_capture(&b);
-    for (i = 0; i < NSND; i++)
+    for (i = 0; i < PRE_DLY + NDLY; i++)
         if (a.p.prm[i] != b.p.prm[i])
             return 1;
     for (i = 0; i < NCOEF; i++)
@@ -265,6 +279,8 @@ static int preset_apply(uint32_t code)            /* PRESETS, Program Change: th
         return 0;
     for (i = 0; i < NSND; i++)
         prm[i] = p.p.prm[i];
+    for (i = 0; i < NDLY; i++)
+        prm[P_DMIX + i] = (uint8_t)(p.p.prm[PRE_DLY + i] - 1u);
     for (i = 0; i < NCOEF; i++)
         coef_m[i] = p.p.coef[i];
     for (i = 0; i < NHARM; i++)

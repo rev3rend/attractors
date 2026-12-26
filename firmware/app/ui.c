@@ -500,6 +500,8 @@ static const char *const HINT[NPAGES][2] = {
     {"THE CLOUD'S GATE AND ITS AGE", "AGE FADE: OLDER STATES QUIETER"},
     {"THE COEFFICIENTS DRIFT SLOWLY", "THE ATTRACTOR MORPHS"},
     {"SPREAD: X LEFT, Y MIDDLE, Z RIGHT", "SIZE: THE TAIL  DAMP: ITS DARKNESS"},
+    {"ECHOES OF THE CLOUD, UP TO 1 S", "FX AGAIN: MODE AND SYNC"},
+    {"PING-PONG: EACH REPEAT CROSSES", "SYNC: TIME FROM THE TEMPO"},
     {"WHAT SETS THE STEPS IN SYNC", "AUTO: MIDI CLOCK WHEN IT COMES"},
     {"SEND: NOTES, NRPN 0-2 (14 BITS), BOTH", "EVERY AXIS, EVERY KNOB AS A CC"},
     {"THE ATTRACTOR PLAYS MIDI NOTES", "CLOCK OUT: THE TEMPO AS MIDI CLOCK"},
@@ -1009,7 +1011,7 @@ static void leds(void)
     fm1_led_key(panel.btn[B_SCL], pg == PG_SCL);
     fm1_led_key(panel.btn[B_ENV], pg == PG_ENV);
     fm1_led_key(panel.btn[B_LFO], pg == PG_LFO);
-    fm1_led_key(panel.btn[B_FX], pg == PG_FX);
+    fm1_led_key(panel.btn[B_FX], pg >= PG_FX && pg <= PG_DLY2);
     fm1_led_key(panel.btn[B_GLO], pg >= PG_CLOCK && pg <= PG_DISP);
     fm1_led_key(panel.btn[B_SAVE], pg == PG_SAVE);
     fm1_led_key(panel.btn[B_OCTDN], prm[P_OCT] < 3u);
@@ -1108,8 +1110,8 @@ static void ui_frame(void)
             page_to(PG_ENV);
         if (pressed & panel_mask(B_LFO))
             page_to(PG_LFO);
-        if (pressed & panel_mask(B_FX))
-            page_to(PG_FX);
+        if (pressed & panel_mask(B_FX))          /* FX, again: DELAY, DELAY 2, FX */
+            page_to(ui.page == PG_FX ? PG_DLY : ui.page == PG_DLY ? PG_DLY2 : PG_FX);
         if (pressed & panel_mask(B_GLO))
             page_to(ui.page >= PG_CLOCK && ui.page < PG_DISP ? ui.page + 1u : PG_CLOCK);
         if (pressed & panel_mask(B_ARP))         /* ARP: WAVE */

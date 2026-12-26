@@ -34,6 +34,7 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"DE", "de"},                  {"ROSSLER", "Rossler"},        {"THOMAS", "Thomas"},
     {"SPROTT", "Sprott"},          {"1D", "1 D"},                 {"2D", "2 D"},
     {"4D", "4 D"},                 {"ABS", "absolute values"},    {"NRPN", "N R P N"},
+    {"DLY", "delay"},              {"PING-PONG", "ping pong"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 #define SPK_D (SR_MAX * 4u)      /* a readout: four SAYs at most (sr_say_long: the first and three more) */

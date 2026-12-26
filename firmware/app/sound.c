@@ -60,6 +60,7 @@ static struct {
     float step_acc;
     uint32_t ticks;              /* MIDI clock ticks since the last step (following) */
     uint32_t since_clock;        /* samples since the last F8 (AUTO) */
+    uint32_t tick_q4;            /* the MIDI clock's tick, samples x 16, smoothed (DELAY's SYNC; 0: none yet) */
     float clk_acc;               /* CLOCK OUT: samples towards the next F8 */
     /* the bank */
     uint32_t head, filled, depth, nax, wsig;
@@ -174,6 +175,10 @@ static __attribute__((noinline)) void snd_midi(uint32_t pkt, uint32_t src)
     if (src == 2u && !prm[P_TRSIN])
         return;
     if (st == 0xF8u) {                           /* the clock: counted here, where the steps are */
+        if (snd.since_clock && snd.since_clock < FS / 2u) {   /* (its tick: an eighth of the way a tick) */
+            int32_t q = (int32_t)(snd.since_clock << 4), t = (int32_t)snd.tick_q4;
+            snd.tick_q4 = (uint32_t)(t ? t + (q - t) / 8 : q);
+        }
         snd.since_clock = 0;
         snd.ticks++;
         return;
@@ -658,7 +663,7 @@ static void snd_block(int32_t *out, uint32_t n)
         out[2u * i] = (int32_t)(((int64_t)l * g) >> 15);   /* the envelope (Q15) */
         out[2u * i + 1u] = (int32_t)(((int64_t)r * g) >> 15);
     }
-    fx_block(out, n);                            /* the reverb (fx.c; nothing while it is off and silent) */
+    fx_block(out, n, snd.following ? snd.tick_q4 : 0u);   /* the delay, the reverb (fx.c; off and silent: nothing) */
 #if FELUCCA_UAC
     if (uac.feed)                                /* a computer records (usb.c's ring): before MASTER */
         snd_usb_tap(out, n);
