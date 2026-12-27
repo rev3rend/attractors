@@ -838,7 +838,7 @@ static void sound(void)
     }
     check("DEPTH 8..64: 24..192 sines (3 an attractor state)", i > 8u);
     prm[P_MAXV] = 30;
-    render(4096);
+    render(4096 * 3);                            /* (54 states fewer, each faded over ~3 ms: ~0.2 s) */
     check("MAX VOICES 30: 10 states", snd.depth == 10u && snd.sines == 30u);
     prm[P_MAXV] = MAXV_MAX;
     fm1_in.notes = 1u;
@@ -2602,6 +2602,79 @@ static uint32_t dly_peak_at(const int32_t *o, uint32_t at, int32_t *v)   /* the 
     return best;
 }
 
+/* the energy above fc against the whole, in dB (an 8-pole Butterworth high-pass; the first 4096 frames left out) */
+static double hf_db(const int32_t *x, uint32_t frames, double fc)
+{
+    static const double q[4] = {0.5098, 0.6013, 0.9000, 2.5629};
+    double w = tan(M_PI * fc / FS), e = 0, t = 0, z[4][2] = {{0}};
+    uint32_t i;
+    int s;
+    for (i = 0; i < frames; i++) {
+        double v = x[2u * i], in = v;
+        for (s = 0; s < 4; s++) {                /* (a high-pass biquad a pole pair, transposed direct form II) */
+            double k = 1.0 / (1.0 + w / q[s] + w * w), a0 = k, a1 = -2.0 * k, b1 = 2.0 * (w * w - 1.0) * k,
+                   b2 = (1.0 - w / q[s] + w * w) * k, y = a0 * v + z[s][0];
+            z[s][0] = a1 * v - b1 * y + z[s][1];
+            z[s][1] = a0 * v - b2 * y;
+            v = y;
+        }
+        if (i >= 4096u) {
+            e += v * v;
+            t += in * in;
+        }
+    }
+    return 10.0 * log10(e / (t + 1e-9) + 1e-30);
+}
+
+/* the bank clean: no hiss of 192 roundings, no zipper of states coming and going at high RATEs (LORENZ's sines stay
+ * under ~1.2 kHz at C4: whatever is over 3 kHz is the engine's own noise) */
+static void clean(void)
+{
+    double fl, z80, z46;
+    uint32_t k;
+    quiet();
+    prm_defaults();
+    algo_set(AL_LORENZ, 0);
+    prm[P_DEPTH] = 64;
+    prm[P_RATE] = 100;                           /* (500 a second: the cloud full at once ...) */
+    for (k = 0; k < 4u; k++)
+        host_frame();
+    fm1_in.notes = 1u << 7;                      /* C4 */
+    render(FS);
+    prm[P_RUN] = 0;                              /* (... then frozen: the pitches hold, only the floor heard) */
+    render(FS);
+    render(FS);
+    fl = hf_db(buf, FS, 3000.0);
+    check("frozen: the cloud stays full (64 states, 192 sines)", snd.filled == 64u && snd.sines == 192u);
+    prm[P_RUN] = 1;
+    prm[P_RATE] = 46;                            /* 12 a second */
+    render(FS);
+    render(FS);
+    z46 = hf_db(buf, FS, 3000.0);
+    prm[P_RATE] = 80;                            /* 126 a second */
+    render(FS);
+    render(FS);
+    z80 = hf_db(buf, FS, 3000.0);
+    printf("   (over 3 kHz: %.1f dB held, %.1f at 12/s, %.1f at 126/s; unfaded and rounded each: -60, -65, -57)\n", fl,
+           z46, z80);
+    check("the bank's floor: over 3 kHz < -70 dB (192 sines, the sum 4 bits finer)", fl < -70.0);
+    check("LORENZ at 126/s, DEPTH 64: no zipper (over 3 kHz < -65 dB; each state faded in and out)", z80 < -65.0 &&
+                                                                                                  z46 < -70.0);
+    for (k = 0; k < 20u; k++) {                  /* shedding at 500/s: a step comes in every removal's fade */
+        snd.shed_lim = (uint8_t)(k & 1u ? 0u : 48u);
+        prm[P_RATE] = 100;
+        render(4096);
+        if (!(k & 1u) && snd.depth > 56u)
+            break;
+    }
+    snd.shed_lim = 0;
+    check("shedding at 500/s: the bank shrinks all the same (a step ends a removal)", k == 20u);
+    quiet();
+    prm_defaults();
+    algo_set(AL_STRANGE, 0);
+    host_frame();
+}
+
 static void delay(void)
 {
     static int32_t ol[3u * FS], orr[3u * FS];
@@ -2767,6 +2840,7 @@ int main(void)
     sprott();
     display();
     delay();
+    clean();
     usb_audio();
     reader();
     puts(failed ? "APP TEST FAILED" : "app test passed");

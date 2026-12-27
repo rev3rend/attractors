@@ -21,6 +21,10 @@
                                   * to 14 bits, its spurs ~84 dB under the sine (10 bits: ~60 dB, audible on a pure tone) */
 #define NAX_MAX 3u               /* sines per slot at most (the 4D maps: milestone 9 makes it 4) */
 #define STEPS_MAX 4u             /* steps per block at most (500/s is < 1 a block; a burst after a stall is dropped) */
+#define ACC_BITS 4                /* the bank's sum kept 4 bits finer than a sample: each sine's rounding (192 of them:
+                                  * a hiss ~60 dB under the sound) ~24 dB lower, rounded once after the envelope */
+#define FADE_S 132.0f            /* samples (3 ms): a state's fade in and out at a step (bank_incs) */
+#define RETIRE 4u                /* blocks (~3 ms): a state shed or DEPTH lowered, faded out (bank_resize) */
 #define AUTO_MS 500u             /* AUTO: an incoming clock followed while it came within this long */
 #define LEVEL_FULL (0.35f * 32767.0f)   /* the bank's RMS-ish target at LEVEL 100 (sound.c bank_weights) */
 #define UP_N 32u                 /* MIDI CCs / Program Change / transport passed up to the main loop */
@@ -62,9 +66,10 @@ static struct {
     uint32_t since_clock;        /* samples since the last F8 (AUTO) */
     uint32_t tick_q4;            /* the MIDI clock's tick, samples x 16, smoothed (DELAY's SYNC; 0: none yet) */
     float clk_acc;               /* CLOCK OUT: samples towards the next F8 */
+    float st_el, st_per;         /* at this block's end: samples since the last step, samples a step (0: no steps) */
     /* the bank */
     uint32_t head, filled, depth, nax, wsig;
-    uint8_t retire;              /* the oldest slot (0, the ring linear) fading out this block, to be removed next */
+    uint8_t retire;              /* the oldest slot (0, the ring linear) fading out: blocks left + 1 (RETIRE .. 1), then removed */
     volatile uint8_t shed_lim;   /* main loop -> ISR: load shedding's depth limit (0: none; ui.c ui_shed) */
     volatile uint8_t shedding;   /* ISR -> main loop: the limit is below DEPTH now */
     float gain;                  /* LEVEL_FULL x LEVEL / sqrt(sum of the weights' squares x axes) */
@@ -281,6 +286,25 @@ static FM1_FPU float step_samples(void)          /* RATE: samples a step, intern
            ((float)prm[P_TEMPO] * 24.0f);
 }
 
+/* the bank one state smaller: slot 0 (the oldest of a full ring made linear, faded out) removed, the rest moving
+ * down (bank_resize when its fade is done; snd_step when a step comes first) */
+static __attribute__((noinline)) void bank_drop0(void)
+{
+    uint32_t i, k;
+    for (i = 0; i + 1u < snd.filled; i++) {
+        for (k = 0; k < NAX_MAX; k++) {
+            bk_ph[i * NAX_MAX + k] = bk_ph[(i + 1u) * NAX_MAX + k];
+            bk_ratio[i * NAX_MAX + k] = bk_ratio[(i + 1u) * NAX_MAX + k];
+            bk_ratio_now[i * NAX_MAX + k] = bk_ratio_now[(i + 1u) * NAX_MAX + k];
+        }
+        bk_amp[i] = bk_amp[i + 1u];
+    }
+    snd.filled--;
+    snd.depth--;
+    snd.retire = 0;
+    snd.head = snd.filled % snd.depth;
+}
+
 /* a step: the attractor once, its state into the next slot and the history; MIDI notes out */
 static FM1_FPU void snd_step(float lfo, float centre_note)
 {
@@ -314,19 +338,26 @@ static FM1_FPU void snd_step(float lfo, float centre_note)
         if (prm[P_QUANT])
             p = quantize(p, centre_note);
         rel[i] = p - centre_note;
-        bk_ratio[slot * NAX_MAX + i] = (uint32_t)semis_to_ratio_q16(rel[i]);
-        if (snd.filled < snd.depth && !prm[P_GLIDE])
-            bk_ratio_now[slot * NAX_MAX + i] = bk_ratio[slot * NAX_MAX + i];
     }
-    if (snd.filled < snd.depth) {                /* a new slot starts silent and fades in (no click) */
-        bk_amp[slot] = 0;
-        if (!snd.filled || prm[P_GLIDE])         /* (gliding from where the slot's last pitch was: from the newest) */
-            for (i = 0; i < snd.nax; i++)
+    if (snd.retire)                              /* the bank shrinking (bank_resize): the oldest, slot 0, is silent at
+                                                  * a step (bank_incs): it goes now, and this state is not added */
+        bank_drop0();
+    else {
+        for (i = 0; i < snd.nax; i++) {
+            bk_ratio[slot * NAX_MAX + i] = (uint32_t)semis_to_ratio_q16(rel[i]);
+            if (snd.filled < snd.depth && !prm[P_GLIDE])
                 bk_ratio_now[slot * NAX_MAX + i] = bk_ratio[slot * NAX_MAX + i];
-        snd.filled++;
+        }
+        if (snd.filled < snd.depth) {            /* a new slot starts silent and fades in (no click) */
+            bk_amp[slot] = 0;
+            if (!snd.filled || prm[P_GLIDE])     /* (gliding from where the slot's last pitch was: from the newest) */
+                for (i = 0; i < snd.nax; i++)
+                    bk_ratio_now[slot * NAX_MAX + i] = bk_ratio[slot * NAX_MAX + i];
+            snd.filled++;
+        } else if (snd.depth > 1u)
+            bk_amp[slot] = 0;                    /* (the oldest's: faded out to 0 for this step, bank_incs) */
+        snd.head = (snd.head + 1u) % snd.depth;
     }
-    snd.head = (snd.head + 1u) % snd.depth;
-    snd.retire = 0;                              /* (it overwrote the oldest: that one is gone already) */
     if (++snd.div_count >= prm[P_NDIV]) {        /* the positions out, every NOTE DIV steps, every axis the algorithm
                                                   * has (1D: x; 2D: x, y; 3D: x, y, z): the NRPNs whenever it runs,
                                                   * the notes while the sound's gate is open (a key held, HOLD) */
@@ -388,35 +419,31 @@ static void slots_reverse(uint32_t lo, uint32_t hi)   /* slots lo..hi-1 in rever
 }
 
 /* towards depth t by one state: the ring made linear first (the oldest at 0, the newest at filled - 1); growing adds
- * an empty slot after the newest; shrinking a full ring fades slot 0 out for a block (bank_incs: its level's target 0)
- * and removes it the block after, the rest moving down. No click, and the newest always stay */
+ * an empty slot after the newest; shrinking a full ring fades slot 0 out over RETIRE blocks (bank_incs) and removes
+ * it (bank_drop0), or the next step does, if it comes first (at high RATEs it does). No click, the newest stay */
 static __attribute__((noinline)) void bank_resize(uint32_t t)
 {
-    uint32_t i, k;
     if (snd.filled == snd.depth && snd.head) {   /* full and wrapped: rotate so the oldest is slot 0 */
         slots_reverse(0, snd.head);
         slots_reverse(snd.head, snd.depth);
         slots_reverse(0, snd.depth);
         snd.head = 0;
     }
-    if (t > snd.depth)
+    if (t > snd.depth) {
         snd.depth++;
-    else {
+        snd.retire = 0;                          /* (DEPTH up again while one faded: it stays) */
+    } else {
         if (snd.filled == snd.depth) {
-            if (!snd.retire) {                   /* first fade it (this block), remove it next block */
-                snd.retire = 1;
+            if (!snd.retire) {                   /* first fade it (RETIRE blocks, ~3 ms: no click), then remove it */
+                snd.retire = RETIRE;
                 return;
             }
-            for (i = 0; i + 1u < snd.filled; i++) {
-                for (k = 0; k < NAX_MAX; k++) {
-                    bk_ph[i * NAX_MAX + k] = bk_ph[(i + 1u) * NAX_MAX + k];
-                    bk_ratio[i * NAX_MAX + k] = bk_ratio[(i + 1u) * NAX_MAX + k];
-                    bk_ratio_now[i * NAX_MAX + k] = bk_ratio_now[(i + 1u) * NAX_MAX + k];
-                }
-                bk_amp[i] = bk_amp[i + 1u];
+            if (snd.retire > 1u) {
+                snd.retire--;
+                return;
             }
-            snd.filled--;
-            snd.retire = 0;
+            bank_drop0();
+            return;
         }
         snd.depth--;
     }
@@ -486,6 +513,13 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
             }
             if (snd.ticks > 4u * t)
                 snd.ticks = 0;
+            {                                    /* (where it is in the step, for bank_incs' fades) */
+                float spt = snd.tick_q4 ? (float)snd.tick_q4 * 0.0625f
+                                        : (float)FS * 60.0f / ((float)prm[P_TEMPO] * 24.0f);
+                float in = (float)snd.since_clock < spt ? (float)snd.since_clock : spt;
+                snd.st_per = (float)t * spt;
+                snd.st_el = (float)snd.ticks * spt + in;
+            }
         } else if (!(prm[P_RMODE] && prm[P_CLKSRC] == 1u)) {   /* (EXTERNAL and no clock: wait for one) */
             period = step_samples();
             snd.step_acc += (float)n;
@@ -497,9 +531,14 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
             if (snd.step_acc > period)
                 snd.step_acc = 0.0f;
             snd.ticks = 0;
-        }
-    } else
+            snd.st_per = period;
+            snd.st_el = snd.step_acc;
+        } else
+            snd.st_per = 0.0f;
+    } else {
         snd.ticks = 0;
+        snd.st_per = 0.0f;                       /* (frozen: the cloud holds as it is) */
+    }
     /* CLOCK OUT: the internal tempo, when no clock is being followed */
     if (prm[P_CLKOUT] && !follow) {
         float tick = (float)FS * 60.0f / ((float)prm[P_TEMPO] * 24.0f);
@@ -532,19 +571,39 @@ static FM1_FPU void snd_control(uint32_t n, int32_t *g0, int32_t *g1, int32_t *p
     }
 }
 
-/* the increments for this block (FPU; the centre and the ratios as they are now) and the levels' targets */
+/* the increments for this block (FPU; the centre and the ratios as they are now) and the levels' targets (at the
+ * block's end). No click when a state comes and goes, at any RATE: the newest fades in over its first FADE_S, the
+ * oldest, when the bank is full, out over its last FADE_S, to 0 when the next step takes its slot (both shorter
+ * when a step is shorter); AGE FADE follows the age within the step too (not a notch a step) */
 static FM1_FPU void bank_incs(uint32_t *inc, int32_t *amp_t)
 {
     float cinc = 4294967296.0f / (float)FS * 440.0f * f_exp2((snd.centre - 69.0f) * (1.0f / 12.0f)), lim =
         4294967296.0f * 16000.0f / (float)FS;
-    uint32_t s, a;
+    float f_in = 1.0f, f_out = 1.0f, dec = 1.0f, P = snd.st_per, el = snd.st_el;
+    uint32_t s, a, oldest = snd.filled == snd.depth ? snd.depth - 1u : DEPTH_MAX;
+    if (P > 0.0f && snd.depth > 1u) {            /* (DEPTH 1: one sine that changes pitch, no level to step: as is) */
+        float ramp = (P - (float)CTL) * 0.5f, fr = el / P;
+        ramp = ramp > FADE_S ? FADE_S : ramp < (float)CTL ? (float)CTL : ramp;
+        f_in = el / ramp;
+        f_in = f_in > 1.0f ? 1.0f : f_in;
+        f_out = (P - (float)CTL - el) / ramp;    /* (the step is taken at a block's start: by the next one's) */
+        f_out = f_out > 1.0f ? 1.0f : f_out < 0.0f ? 0.0f : f_out;
+        fr = fr > 1.0f ? 1.0f : fr < 0.0f ? 0.0f : fr;
+        dec = f_exp2(-8.0f * (float)prm[P_FADE] * fr / (100.0f * (float)(snd.depth ? snd.depth : 1u)));
+    }
     for (s = 0; s < snd.filled; s++) {
         int32_t age = (int32_t)snd.head - 1 - (int32_t)s;   /* 0: the newest (no divide: head < depth) */
+        float w;
         if (age < 0)
             age += (int32_t)snd.depth;
-        amp_t[s] = (int32_t)(snd.gain * bk_w[age]);
-        if (!s && snd.retire)                    /* (bank_resize: the oldest fading out) */
-            amp_t[0] = 0;
+        w = snd.gain * bk_w[age] * dec;
+        if (!age)
+            w *= f_in;
+        if ((uint32_t)age == oldest)
+            w *= f_out;
+        amp_t[s] = (int32_t)w;
+        if (!s && snd.retire)                    /* (bank_resize: the oldest fading out, to 0 in RETIRE blocks) */
+            amp_t[0] = (int32_t)((float)amp_t[0] * (float)(snd.retire - 1u) * (1.0f / (float)RETIRE));
         for (a = 0; a < snd.nax; a++) {
             float v = cinc * (float)bk_ratio_now[s * NAX_MAX + a] * (1.0f / 65536.0f);
             inc[s * NAX_MAX + a] = v > lim ? 0u : (uint32_t)v;   /* (above 16 kHz: silent rather than aliased) */
@@ -646,7 +705,7 @@ static void snd_block(int32_t *out, uint32_t n)
             uint32_t ph = bk_ph[s * NAX_MAX + a], dp = inc[s * NAX_MAX + a];
             int32_t lv = a0, *o = acc[a];
             for (i = 0; i < n; i++) {
-                o[i] += (tab[ph >> (32u - SINE_BITS)] * lv) >> 15;
+                o[i] += (tab[ph >> (32u - SINE_BITS)] * lv) >> (15 - ACC_BITS);
                 ph += dp;
                 lv += d;
             }
@@ -657,11 +716,12 @@ static void snd_block(int32_t *out, uint32_t n)
     for (i = 0; i < n; i++) {                    /* SPREAD, the envelope */
         int32_t g = g0 + (((g1 - g0) * (int32_t)i) >> 5), l = 0, r = 0;   /* (CTL 32) */
         for (a = 0; a < snd.nax; a++) {
-            l += (acc[a][i] * pan[2u * a]) >> 15;
-            r += (acc[a][i] * pan[2u * a + 1u]) >> 15;
+            l += (int32_t)(((int64_t)acc[a][i] * pan[2u * a]) >> 15);
+            r += (int32_t)(((int64_t)acc[a][i] * pan[2u * a + 1u]) >> 15);
         }
-        out[2u * i] = (int32_t)(((int64_t)l * g) >> 15);   /* the envelope (Q15) */
-        out[2u * i + 1u] = (int32_t)(((int64_t)r * g) >> 15);
+        out[2u * i] = (int32_t)(((int64_t)l * g + (1 << (14 + ACC_BITS))) >> (15 + ACC_BITS));   /* the envelope (Q15),
+                                                  * rounded once here */
+        out[2u * i + 1u] = (int32_t)(((int64_t)r * g + (1 << (14 + ACC_BITS))) >> (15 + ACC_BITS));
     }
     fx_block(out, n, snd.following ? snd.tick_q4 : 0u);   /* the delay, the reverb (fx.c; off and silent: nothing) */
 #if FELUCCA_UAC

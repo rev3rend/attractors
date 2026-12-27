@@ -102,13 +102,21 @@ frame) in the top bar. A found attractor has no preset ("-") until it is saved.
   algorithms, 4 for 4D, 1 or 2 for 1D / 2D maps). Each step writes the new state into the next slot (the oldest is
   replaced), as the patch's `phasor~` index into `oscbank~`. Phase-continuous sines from a table (Q15 fixed point),
   per-slot frequency glide (GLIDE) and amplitude smoothing (as `oscbank~`'s smoothing arguments) so replacing a slot
-  never clicks.
+  never clicks: the newest state fades in over its first 3 ms and, the ring full, the oldest out over its last 3 ms,
+  silent when the next step takes its slot (both shorter when a step is shorter than ~6 ms; DEPTH 1, a single sine
+  that only changes pitch, unfaded); AGE FADE follows a state's age within the step as well, not a notch a step.
+  Until 2026-12-26 the reused slot jumped to its new pitch and to full level within a block (0.7 ms): at high RATEs
+  a rippling buzz with louder clicks among it (LORENZ, 126/s, DEPTH 64: over 3 kHz -57 dB, now -70 dB). The sum is
+  kept 4 bits finer than a sample and rounded once after the envelope (192 sines rounded each: a hiss ~60 dB under
+  the sound; now ~76 dB).
 - **How many sines:** to be measured. Estimate: ~8–12 instructions a sine a sample; with USB audio, the screen stream
   and the UI, about **150–250 sines at 44.1 kHz** (the patch's 3 × 500 does not fit). The cap (`MAX VOICES`) is a
   compile-time maximum (start: 192 = 3 × 64) found by measurement on the unit (`audio_cpu_q8`) and in the emulator,
   with load shedding: the CPU looked at every 200 ms; above 80 % the effective depth drops by an eighth (4 states
   stay), below 65 % it comes back one state at a time until DEPTH; meanwhile the OSCS count (the oscillators sounding) is in the accent. Any
-  change of the depth (DEPTH, MAX VOICES, shedding) goes one state a block, the oldest faded out for a block first.
+  change of the depth (DEPTH, MAX VOICES, shedding) goes one state at a time, the oldest faded out over 4 blocks
+  (~3 ms) first; a step that comes first takes it instead (that step's state is not added: at high RATEs a step
+  falls within every fade).
 - **The wavetable:** every sine is read from one table of 16 384 entries (Q15, 32 KB of pool, on-chip SRAM), the
   phase's top 14 bits, no interpolation: the truncation's spurs lie ~84 dB under each sine (1 024 entries until
   2026-12-25: ~60 dB). Filled with a sine at power-on; milestone 10 lets it hold any harmonic mix.
