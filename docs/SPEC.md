@@ -43,7 +43,7 @@ values (shown in the bottom row); SELECT moves between the pages in that order.
 | PRESETS | Picks a preset (factory, then user 1..32); recalled at once (EDITED shown after a change). |
 | SELECT | Moves between the pages (and the sub-pages of EDIT and GLO); on WAVE it first moves the window of four harmonics (H1-H4 .. H13-H16), past its ends the page. |
 | KNOB 1..4 | The page's four values. HOME: RATE (0.5..500 steps/s free, default 12; or a division in SYNC), RANGE (1..72 semitones of span around the centre), DEPTH (the history length: states remembered, 1..the cap), LEVEL (0..100 %). |
-| MASTER | Output volume (the platform's). |
+| MASTER | Output volume (the platform's): a square taper read to 16 bits, the level gliding to it (~6 ms, a ramp across each block: no zipper as it turns, no click when its reading drifts; 8 bits and stepped until 2026-12-26). |
 
 MIDI in plays the same: notes as the keys, CCs as the knobs, Program Change as PRESETS, clock and Start / Stop as
 described under Timing.

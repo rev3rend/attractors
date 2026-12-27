@@ -52,7 +52,8 @@ static struct {
     volatile uint32_t steps;     /* steps taken (the screen's pulse) */
     volatile uint8_t wt;         /* the table the bank reads: 0 sintab, 1 / 2 wtab[0] / [1] (ISR; wave.c reads it) */
     volatile uint8_t wt_req;     /* main loop -> ISR: read table wt_req - 1 from the next block (0: none) */
-    volatile int32_t master_q8;  /* the MASTER pot, 0 .. 256 (ui.c ui_master; 0 until its first reading: no burst) */
+    volatile int32_t master_q16; /* the MASTER pot, 0 .. 65536 (ui.c ui_master; 0 until its first reading: no burst) */
+    int32_t master_now;          /* (ISR) the gain applied, gliding to master_q16 (~6 ms; a ramp across each block) */
     /* the notes: mono, last-note priority */
     uint8_t st_id[NSTACK], st_note[NSTACK], nst;   /* id: key k, or 32 + a MIDI note */
     uint32_t last_keys;
@@ -640,7 +641,7 @@ static void snd_block(int32_t *out, uint32_t n)
     static int32_t amp_t[DEPTH_MAX];
     int32_t acc[NAX_MAX][CTL], g0, g1, pan[6];
     uint32_t pkt, src, keys = fm1_in.notes, chg, i, s, a, nf;
-    int32_t master = snd.master_q8;
+    int32_t m0 = snd.master_now, m1, md;
     const int16_t *tab;
     if (n > CTL)
         n = CTL;
@@ -728,10 +729,14 @@ static void snd_block(int32_t *out, uint32_t n)
     if (uac.feed)                                /* a computer records (usb.c's ring): before MASTER */
         snd_usb_tap(out, n);
 #endif
-    if (prm[P_OUTPUT] == OUT_USB)                /* OUTPUT USB: the speaker silent */
-        master = 0;
-    for (i = 0; i < 2u * n; i++) {               /* MASTER (/256), saturation */
-        int32_t v = (int32_t)(((int64_t)out[i] * master) >> 8);
-        out[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+    md = (prm[P_OUTPUT] == OUT_USB ? 0 : snd.master_q16) - m0;   /* OUTPUT USB: the speaker silent */
+    m1 = md > 7 || md < -7 ? m0 + (md >> 3) : m0 + md;   /* (a block's eighth of the way: ~6 ms; the last at once) */
+    snd.master_now = m1;
+    md = m1 - m0;
+    for (i = 0; i < n; i++) {                    /* MASTER (Q16), ramped across the block (no step), saturation */
+        int64_t m = m0 + ((int64_t)md * (int32_t)(i + 1u) >> 5);   /* (CTL 32) */
+        int32_t l = (int32_t)((out[2u * i] * m) >> 16), r = (int32_t)((out[2u * i + 1u] * m) >> 16);
+        out[2u * i] = l > 32767 ? 32767 : l < -32767 ? -32767 : l;
+        out[2u * i + 1u] = r > 32767 ? 32767 : r < -32767 ? -32767 : r;
     }
 }

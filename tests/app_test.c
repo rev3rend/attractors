@@ -95,6 +95,41 @@ static void drain_out(void)
         ;
 }
 
+/* the energy above fc against the whole, in dB (an 8-pole Butterworth high-pass; the first 4096 frames left out) */
+static double hf_db(const int32_t *x, uint32_t frames, double fc)
+{
+    static const double q[4] = {0.5098, 0.6013, 0.9000, 2.5629};
+    double w = tan(M_PI * fc / FS), e = 0, t = 0, z[4][2] = {{0}};
+    uint32_t i;
+    int s;
+    for (i = 0; i < frames; i++) {
+        double v = x[2u * i], in = v;
+        for (s = 0; s < 4; s++) {                /* (a high-pass biquad a pole pair, transposed direct form II) */
+            double k = 1.0 / (1.0 + w / q[s] + w * w), a0 = k, a1 = -2.0 * k, b1 = 2.0 * (w * w - 1.0) * k,
+                   b2 = (1.0 - w / q[s] + w * w) * k, y = a0 * v + z[s][0];
+            z[s][0] = a1 * v - b1 * y + z[s][1];
+            z[s][1] = a0 * v - b2 * y;
+            v = y;
+        }
+        if (i >= 4096u) {
+            e += v * v;
+            t += in * in;
+        }
+    }
+    return 10.0 * log10(e / (t + 1e-9) + 1e-30);
+}
+
+static double d2_max(const int32_t *b, uint32_t frames)   /* the largest second difference (left): a step's mark */
+{
+    double m = 0, d;
+    uint32_t i;
+    for (i = 2; i < frames; i++) {
+        d = fabs((double)b[2u * i] - 2.0 * b[2u * (i - 1u)] + b[2u * (i - 2u)]);
+        m = d > m ? d : m;
+    }
+    return m;
+}
+
 static void quiet(void)                          /* nothing held, silence, the notes stack empty */
 {
     fm1_in.notes = 0;
@@ -479,7 +514,7 @@ static void sound(void)
     memset((void *)&snd, 0, sizeof snd);
     memset(&ui, 0, sizeof ui);
     host_boot();                                 /* (app_init only: no frame yet) */
-    check("power-on: MASTER read before the audio starts", snd.master_q8 == 256);
+    check("power-on: MASTER read before the audio starts", snd.master_q16 == 65536);
     host_frame();
     quiet();
     render(1024);
@@ -539,13 +574,39 @@ static void sound(void)
         host_adc[FM1_ADC_MASTER] = 0;
         for (k = 0; k < 400u; k++)
             host_frame();
+        render(4096);                            /* (the level glides: exactly 0 within ~50 ms) */
         render(2048);
         check("MASTER at 0: silent", peak(buf, 2048) == 0);
         host_adc[FM1_ADC_MASTER] = 1023;
         for (k = 0; k < 400u; k++)
             host_frame();
+        render(4096);
         render(2048);
-        check("MASTER back up: full again", snd.master_q8 == 256);
+        check("MASTER back up: full again", snd.master_q16 == 65536 && snd.master_now == 65536);
+        {   /* MASTER turned: the level glides, no steps (in steps of 1/256 until 2026-12-26: a zipper, and a click
+             * whenever the reading moved by two) */
+            double still, swept;
+            uint32_t off;
+            host_adc[FM1_ADC_MASTER] = 300;
+            for (k = 0; k < 400u; k++)
+                host_frame();
+            render(frames);
+            still = d2_max(buf, frames);
+            for (k = 0, off = 0; off + 256u <= frames; k++, off += 256u) {
+                host_adc[FM1_ADC_MASTER] = 300 + (int32_t)k * 2;   /* (300 .. 640 in 1 s) */
+                host_frame();
+                host_render(buf + 2u * off, 256);
+            }
+            swept = d2_max(buf, off);
+            printf("   (the largest second difference: %.0f held, %.0f with MASTER turned)\n", still, swept);
+            check("MASTER turned: no step (the largest second difference within 1.5 x the held sound's)",
+                  swept < still * 1.5 + 2.0);
+            host_adc[FM1_ADC_MASTER] = 1023;
+            for (k = 0; k < 400u; k++)
+                host_frame();
+            render(4096);
+            render(frames);
+        }
     }
     check("1 state x 3 axes sounding", snd.sines == 3u);
     check("peak within Q15, not too quiet", peak(buf, frames) <= 32767 && peak(buf, frames) > 4000);
@@ -1549,7 +1610,7 @@ static void usb_audio(void)
         uh_n = uh_out_n = 0;
         usb_run(400);
         now = uh_rms(uh_n / 8u);
-        check("USB: MASTER pot at 0 silences the codec", cpeak(2048u) == 0);
+        check("USB: MASTER pot at 0 silences the codec", cpeak(4096u) == 0);   /* (after its ~50 ms glide) */
         check("USB: ... not the stream: the same level (RMS +-3 %)", lvl > 1000.0 && fabs(now - lvl) * 33.0 < lvl);
     }
     master(1023);
@@ -1563,7 +1624,7 @@ static void usb_audio(void)
     prm[P_OUTPUT] = OUT_USB;                            /* OUTPUT USB: the speaker silent at full MASTER */
     uh_n = uh_out_n = 0;
     usb_run(100);
-    check("OUTPUT USB: the codec silent at full MASTER, the stream plays", cpeak(2048u) == 0 && uh_peak(1024u) > 1000);
+    check("OUTPUT USB: the codec silent at full MASTER, the stream plays", cpeak(4096u) == 0 && uh_peak(1024u) > 1000);
     prm[P_OUTPUT] = OUT_BOTH;
     fm1_in.notes = 0;
     prm[P_RVMIX] = 0;
@@ -2600,30 +2661,6 @@ static uint32_t dly_peak_at(const int32_t *o, uint32_t at, int32_t *v)   /* the 
             m = abs(o[i]), best = i;
     *v = m;
     return best;
-}
-
-/* the energy above fc against the whole, in dB (an 8-pole Butterworth high-pass; the first 4096 frames left out) */
-static double hf_db(const int32_t *x, uint32_t frames, double fc)
-{
-    static const double q[4] = {0.5098, 0.6013, 0.9000, 2.5629};
-    double w = tan(M_PI * fc / FS), e = 0, t = 0, z[4][2] = {{0}};
-    uint32_t i;
-    int s;
-    for (i = 0; i < frames; i++) {
-        double v = x[2u * i], in = v;
-        for (s = 0; s < 4; s++) {                /* (a high-pass biquad a pole pair, transposed direct form II) */
-            double k = 1.0 / (1.0 + w / q[s] + w * w), a0 = k, a1 = -2.0 * k, b1 = 2.0 * (w * w - 1.0) * k,
-                   b2 = (1.0 - w / q[s] + w * w) * k, y = a0 * v + z[s][0];
-            z[s][0] = a1 * v - b1 * y + z[s][1];
-            z[s][1] = a0 * v - b2 * y;
-            v = y;
-        }
-        if (i >= 4096u) {
-            e += v * v;
-            t += in * in;
-        }
-    }
-    return 10.0 * log10(e / (t + 1e-9) + 1e-30);
 }
 
 /* the bank clean: no hiss of 192 roundings, no zipper of states coming and going at high RATEs (LORENZ's sines stay

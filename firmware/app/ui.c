@@ -966,11 +966,10 @@ static void ui_master(void)
     if (v < 0)
         return;
     ui.master_avg = ui.master_n == 1u ? v << 4 : ui.master_avg + v - (ui.master_avg >> 4);
-    q = (ui.master_avg >> 4) * 257 >> 10;        /* 0 .. 256, linear */
-    q = q * q >> 8;                              /* the taper */
-    q = q > 256 ? 256 : q < 2 ? 0 : q;
-    if (q - snd.master_q8 > 1 || snd.master_q8 - q > 1 || q == 0 || q == 256)
-        snd.master_q8 = q;
+    q = ui.master_avg >= 1020 << 4 ? 65536 : (ui.master_avg * ui.master_avg) >> 12;   /* the taper (square), 0 ..
+                                                  * 65536: 16 bits (was 8: a step a fifth of the level near the bottom,
+                                                  * heard; the sound glides to it, sound.c) */
+    snd.master_q16 = q < 512 ? 0 : q;            /* (the bottom: silence, as before) */
 }
 
 /* load shedding (docs/SPEC.md "Sound"): the audio ISR's load (audio_cpu_q8, averaged over ~93 ms) looked at every
