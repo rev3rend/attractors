@@ -2,7 +2,7 @@
 
 A generative oscillator-bank synthesizer for the M-VAVE FM-1 after Sprott's Strange Attractors: each state of a chaotic attractor becomes sine pitches that keep sounding as a fading cloud, drawn live on screen and sent as MIDI notes.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.0
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.1
 ([release](https://github.com/rev3rend/attractors/releases/latest)). Built, tested on the host and in the browser
 emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
