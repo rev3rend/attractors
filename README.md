@@ -54,6 +54,35 @@ tools/        build, package, install, font generators
 .claude/      Claude Code skills: fm1-platform (rules, budgets, tests, safety), graphify (code graph)
 ```
 
+## Screens
+
+Simulated screenshots, drawn by the host tests from the firmware's own drawing code (`tests/run_tests.sh`, at 2x the display's 240 x 240).
+
+![Lorenz, Clifford, Logistic, EDIT: the coefficients, EDIT 2: the equations, WAVE](docs/images/overview.png)
+
+<p>
+<img src="docs/images/strange.png" width="240" alt="Strange" title="Strange">
+<img src="docs/images/henon.png" width="240" alt="Henon" title="Henon">
+<img src="docs/images/dejong.png" width="240" alt="De Jong" title="De Jong">
+<img src="docs/images/rossler.png" width="240" alt="Rossler" title="Rossler">
+<img src="docs/images/thomas.png" width="240" alt="Thomas" title="Thomas">
+<img src="docs/images/sprott.png" width="240" alt="Sprott" title="Sprott">
+<img src="docs/images/xy.png" width="240" alt="The XY view" title="The XY view">
+<img src="docs/images/lines_linear.png" width="240" alt="LINES: LINEAR" title="LINES: LINEAR">
+<img src="docs/images/lines_quartic.png" width="240" alt="LINES: QUARTIC" title="LINES: QUARTIC">
+<img src="docs/images/scale.png" width="240" alt="SCALE" title="SCALE">
+<img src="docs/images/envelope.png" width="240" alt="ENVELOPE" title="ENVELOPE">
+<img src="docs/images/lfo_drift.png" width="240" alt="LFO DRIFT" title="LFO DRIFT">
+<img src="docs/images/fx.png" width="240" alt="FX" title="FX">
+<img src="docs/images/delay.png" width="240" alt="DELAY" title="DELAY">
+<img src="docs/images/clock.png" width="240" alt="CLOCK" title="CLOCK">
+<img src="docs/images/midi.png" width="240" alt="MIDI" title="MIDI">
+<img src="docs/images/notes_out.png" width="240" alt="NOTES OUT" title="NOTES OUT">
+<img src="docs/images/output.png" width="240" alt="OUTPUT" title="OUTPUT">
+<img src="docs/images/display.png" width="240" alt="DISPLAY" title="DISPLAY">
+<img src="docs/images/save.png" width="240" alt="SAVE" title="SAVE">
+</p>
+
 ## Build, test, try
 
 ```sh
